@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <math.h>
+#include "esp_timer.h"
 
 /* Standard 5x7 ASCII bitmap font (columns 0..4 for characters 0x20 ' ' to 0x7E '~') */
 static const uint8_t s_font5x7[95][5] = {
@@ -314,5 +316,77 @@ void osd_draw_badge(uint8_t *fb, int x, int y, const char *text, uint16_t fg, ui
     osd_fill_rect(fb, x, y, len, 12, bg);
     osd_draw_rect(fb, x, y, len, 12, fg);
     osd_draw_string(fb, x + 3, y + 3, text, fg, OSD_TRANSPARENT, 1);
+}
+
+/* -----------------------------------------------------------------------------
+ * Retro-Spot Area Ranging & Spatial Filter (Section 10)
+ * d ~= d0 * sqrt(A0 / A)
+ * ----------------------------------------------------------------------------- */
+static float g_cal_a0 = 0;      /* spot px at calibration distance */
+static float g_cal_d0_cm = 100;
+void osd_range_calibrate(uint32_t px) { g_cal_a0 = (float)px; }
+void osd_range_off(void) { g_cal_a0 = 0; }
+bool osd_range_is_calibrated(void) { return g_cal_a0 > 0.0f; }
+float osd_range_get_cal(void) { return g_cal_a0; }
+float osd_range_get_d0(void) { return g_cal_d0_cm; }
+
+float osd_compute_retro_range(const uint8_t *y_diff, uint8_t thr, int w, int h, uint32_t *out_spot_px, float *out_fill)
+{
+    uint32_t spot_px = 0;
+    int16_t x0 = 32767, x1 = -1, y0 = 32767, y1 = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (y_diff[y * w + x] <= thr) continue;
+            spot_px++;
+            if (x < x0) { x0 = x; }
+            if (x > x1) { x1 = x; }
+            if (y < y0) { y0 = y; }
+            if (y > y1) { y1 = y; }
+        }
+    }
+    /* Reject walls and hot pixels: a lens is compact and bright. */
+    float fill = (x1 > x0 && y1 > y0) ? (float)spot_px / ((x1 - x0 + 1) * (y1 - y0 + 1)) : 0.0f;
+    if (out_spot_px) *out_spot_px = spot_px;
+    if (out_fill) *out_fill = fill;
+
+    if (spot_px >= 6 && spot_px <= 900 && fill > 0.35f) {
+        float cal_a0 = (g_cal_a0 > 0.0f) ? g_cal_a0 : (float)spot_px;
+        float d_cm = g_cal_d0_cm * sqrtf(cal_a0 / (float)spot_px);
+        printf("O,%lu,%.1f,%lu,%.2f\n",
+               (unsigned long)(esp_timer_get_time() / 1000),
+               d_cm, (unsigned long)spot_px, fill);
+        return d_cm;
+    }
+    return 0.0f;
+}
+
+float osd_calculate_range(const uint8_t *mask, int w, int h, uint32_t *out_spot_px, float *out_fill)
+{
+    uint32_t spot_px = 0;
+    int16_t x0 = 32767, x1 = -1, y0 = 32767, y1 = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (!mask[y * w + x]) continue;
+            spot_px++;
+            if (x < x0) { x0 = x; }
+            if (x > x1) { x1 = x; }
+            if (y < y0) { y0 = y; }
+            if (y > y1) { y1 = y; }
+        }
+    }
+    /* Reject walls and hot pixels: a lens is compact and bright. */
+    float fill = (x1 > x0 && y1 > y0) ? (float)spot_px / ((x1 - x0 + 1) * (y1 - y0 + 1)) : 0.0f;
+    if (out_spot_px) *out_spot_px = spot_px;
+    if (out_fill) *out_fill = fill;
+
+    if (spot_px >= 6 && spot_px <= 900 && fill > 0.35f) {
+        float cal_a0 = (g_cal_a0 > 0.0f) ? g_cal_a0 : (float)spot_px;
+        float d_cm = g_cal_d0_cm * sqrtf(cal_a0 / (float)spot_px);
+        printf("O,%lu,%.1f,%lu,%.2f\n",
+               (unsigned long)(esp_timer_get_time() / 1000),
+               d_cm, (unsigned long)spot_px, fill);
+        return d_cm;
+    }
+    return 0.0f;
 }
 

@@ -52,6 +52,15 @@ void osd_draw_progress_bar(uint8_t *fb, int x, int y, int w, int h, float val, f
 void osd_draw_reticle(uint8_t *fb, int cx, int cy, int size, uint16_t color, bool locked);
 void osd_draw_badge(uint8_t *fb, int x, int y, const char *text, uint16_t fg, uint16_t bg);
 
+/* Retro-Spot Area Ranging & Calibration (Section 10) */
+void osd_range_calibrate(uint32_t px);
+void osd_range_off(void);
+bool osd_range_is_calibrated(void);
+float osd_range_get_cal(void);
+float osd_range_get_d0(void);
+float osd_compute_retro_range(const uint8_t *y_diff, uint8_t thr, int w, int h, uint32_t *out_spot_px, float *out_fill);
+float osd_calculate_range(const uint8_t *mask, int w, int h, uint32_t *out_spot_px, float *out_fill);
+
 #ifdef __cplusplus
 }
 #endif

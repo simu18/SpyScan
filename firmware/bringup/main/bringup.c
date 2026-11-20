@@ -41,6 +41,7 @@
 #include "osd_draw.h"
 #include "spyscan_proto.h"
 #include "ui_manager.h"
+#include "ir_probe.h"
 #include "driver/uart.h"
 
 static const char *TAG = "bringup";
@@ -271,6 +272,8 @@ static void button_task(void *pv)
     const int pins[3] = { PIN_BTN_UP, PIN_BTN_SEL, PIN_BTN_BACK };
     int debounce_cnt[3] = { 0, 0, 0 };
     int btn_state[3] = { 1, 1, 1 };
+    int hold_time[3] = { 0, 0, 0 };
+    bool long_pressed[3] = { false, false, false };
     uint32_t last_diag = 0;
 
     for (;;) {
@@ -285,18 +288,36 @@ static void button_task(void *pv)
                 /* Button actively pulled LOW (pressed) */
                 if (debounce_cnt[i] < 3) debounce_cnt[i]++;
                 if (debounce_cnt[i] == 2 && btn_state[i] == 1) {
-                    /* Confirmed press (20ms LOW) */
                     btn_state[i] = 0;
-                    portENTER_CRITICAL(&s_btn_mux);
-                    s_button_events |= (1 << i);
-                    portEXIT_CRITICAL(&s_btn_mux);
-                    printf("I,%lu,btn_click,%s(GPIO%d)\n", (unsigned long)now,
-                           i == 0 ? "UP" : i == 1 ? "SEL" : "BACK", pins[i]);
+                    hold_time[i] = 0;
+                    long_pressed[i] = false;
+                }
+                if (btn_state[i] == 0) {
+                    hold_time[i] += 10;
+                    if (i == 1 && hold_time[1] >= 600 && !long_pressed[1]) {
+                        /* 600ms long-press on SELECT -> PROBE trigger */
+                        long_pressed[1] = true;
+                        portENTER_CRITICAL(&s_btn_mux);
+                        s_button_events |= UI_BTN_SEL_LONG;
+                        portEXIT_CRITICAL(&s_btn_mux);
+                        printf("I,%lu,btn_long_press,SEL(GPIO%d)\n", (unsigned long)now, pins[1]);
+                    }
                 }
             } else {
                 /* Button released (HIGH) */
+                if (btn_state[i] == 0) {
+                    if (!long_pressed[i]) {
+                        portENTER_CRITICAL(&s_btn_mux);
+                        s_button_events |= (1 << i);
+                        portEXIT_CRITICAL(&s_btn_mux);
+                        printf("I,%lu,btn_click,%s(GPIO%d)\n", (unsigned long)now,
+                               i == 0 ? "UP" : i == 1 ? "SEL" : "BACK", pins[i]);
+                    }
+                }
                 debounce_cnt[i] = 0;
                 btn_state[i] = 1;
+                hold_time[i] = 0;
+                long_pressed[i] = false;
             }
         }
 
@@ -331,6 +352,44 @@ static bool s_coproc_pin_locked = false;
 static void parse_coproc_line(const char *line)
 {
     if (!line || !line[0]) return;
+
+    /* UART record switch forwarding boss methods to ui_manager */
+    switch (line[0]) {
+        case 'R':
+        case 'Y':
+        case 'Z':
+        case 'U':
+        case 'J':
+        case 'N':
+        case 'T':
+        case 'D':
+        case 'O':
+            ui_manager_feed_record(&s_ui, line);
+            break;
+        case 'A':
+            if (strstr(line, "BEACON_FLOOD")) {
+                ui_hostile_flag("BEACON_FLOOD");
+            } else if (strstr(line, "KARMA")) {
+                ui_hostile_flag("KARMA");
+            } else if (strstr(line, "DEAUTH_STORM")) {
+                ui_hostile_flag("DEAUTH_STORM");
+            } else if (strstr(line, "SPOOF")) {
+                ui_hostile_flag("SPOOF");
+            }
+            ui_manager_feed_record(&s_ui, line);
+            break;
+        case 'I':
+            if (strstr(line, "hostile_score")) {
+                unsigned score = 0;
+                const char *p = strstr(line, "hostile_score,");
+                if (p && sscanf(p, "hostile_score,%u", &score) == 1) {
+                    ui_set_hostile_score(score);
+                }
+            }
+            break;
+        default:
+            break;
+    }
 
     /* 1. Wi-Fi Client/AP Traffic Record:
      *    B,<t_ms>,<ch>,<mac>,<tx_B>,<tx_n>,<rx_B>,<rx_n>,<rssi>,<role>,<bssid>... */
@@ -569,6 +628,7 @@ void app_main(void)
         };
         gpio_config(&ir_in);
         printf("I,%lu,ir_rx,GPIO%d ready for 5V IR module\n", (unsigned long)now_ms(), PIN_IR_RX);
+        ir_probe_begin();
     }
 #endif
 
@@ -656,7 +716,7 @@ void app_main(void)
     xTaskCreate(coproc_rx_task, "coproc_rx", 3072, NULL, 4, NULL);
 
     cam_auto(false, AEC_PRESETS[aec_idx], 8);
-    printf("I,%lu,mode,SPYSCAN_UI_READY,screens=7,portrait_240x320\n", (unsigned long)now_ms());
+    printf("I,%lu,mode,SPYSCAN_UI_READY,screens=8,portrait_240x320\n", (unsigned long)now_ms());
 
     for (;;) {
         int btn = buttons_poll();
@@ -666,12 +726,14 @@ void app_main(void)
         if (btn & 1) ui_btn |= UI_BTN_UP;
         if (btn & 2) ui_btn |= UI_BTN_SEL;
         if (btn & 4) ui_btn |= UI_BTN_BACK;
+        if (btn & UI_BTN_SEL_LONG) ui_btn |= UI_BTN_SEL_LONG;
 
         /* Keyboard shortcuts over serial console */
         if (input == 'u' || input == '[') ui_btn |= UI_BTN_UP;
         if (input == 's' || input == ' ' || input == '\r' || input == '\n') ui_btn |= UI_BTN_SEL;
+        if (input == 'p' || input == 'P') ui_btn |= UI_BTN_SEL_LONG;
         if (input == 'b' || input == ']' || input == 'q') ui_btn |= UI_BTN_BACK;
-        if (input >= '1' && input <= '7') s_ui.screen = (ui_screen_t)(input - '0');
+        if (input >= '1' && input <= '8') s_ui.screen = (ui_screen_t)(input - '0');
         if (input == '0' || input == 'm') s_ui.screen = UI_SCREEN_MENU;
         if (input == 'r') {
             s_mirror_x ^= 1; s_mirror_y ^= 1;
@@ -687,6 +749,66 @@ void app_main(void)
             s_mirror_y ^= 1;
             esp_lcd_panel_mirror(s_panel, s_mirror_x, s_mirror_y);
             printf("I,%lu,display_flip_y,mirror_y=%d\n", (unsigned long)now_ms(), s_mirror_y);
+        }
+
+        /* Phase 5.6 button actions:
+         * 1. PROBE affordance on reticle: long-press SELECT sends pmkid <bssid> if an SSID is cached, otherwise ftm <bssid> <ch>.
+         */
+        if (ui_btn & UI_BTN_SEL_LONG) {
+            if (s_ui.screen == UI_SCREEN_OPTICAL) {
+                const uint8_t *bssid = (s_ui.boss.cached_bssid[0] || s_ui.boss.cached_bssid[1] || s_ui.boss.cached_bssid[2]) ?
+                                       s_ui.boss.cached_bssid : s_ui.coproc.wifi.mac;
+                if (s_ui.boss.cached_ssid[0] != '\0') {
+                    char cmd[64];
+                    snprintf(cmd, sizeof(cmd), "pmkid %02x:%02x:%02x:%02x:%02x:%02x\n",
+                             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                    printf("I,%lu,probe_trigger,pmkid,%02x:%02x:%02x:%02x:%02x:%02x,%s\n",
+                           (unsigned long)now_ms(), bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], s_ui.boss.cached_ssid);
+                } else {
+                    uint8_t ch = s_ui.boss.cached_ch ? s_ui.boss.cached_ch : (s_ui.coproc.wifi.ch ? s_ui.coproc.wifi.ch : 1);
+                    char cmd[64];
+                    snprintf(cmd, sizeof(cmd), "ftm %02x:%02x:%02x:%02x:%02x:%02x %d\n",
+                             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], ch);
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                    printf("I,%lu,probe_trigger,ftm,%02x:%02x:%02x:%02x:%02x:%02x,ch=%d\n",
+                           (unsigned long)now_ms(), bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], ch);
+                }
+            }
+        }
+
+        /* 2. SELECT on reticle screen: if calibrated, emit O, locally and send range cal <cm>; if not calibrated, osd_range_calibrate(px). */
+        if (ui_btn & UI_BTN_SEL) {
+            if (s_ui.screen == UI_SCREEN_OPTICAL) {
+                if (osd_range_is_calibrated()) {
+                    float d_cm = s_ui.optical.range_cm;
+                    if (d_cm <= 0.0f && s_ui.optical.hot_px > 0) {
+                        d_cm = osd_range_get_d0() * sqrtf(osd_range_get_cal() / (float)s_ui.optical.hot_px);
+                    }
+                    printf("O,%lu,%.1f,%d,%.2f\n",
+                           (unsigned long)now_ms(), d_cm, s_ui.optical.hot_px, s_ui.optical.spot_fill);
+                    char cmd[32];
+                    snprintf(cmd, sizeof(cmd), "range cal %d\n", (int)osd_range_get_d0());
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else {
+                    uint32_t px = s_ui.optical.hot_px > 0 ? (uint32_t)s_ui.optical.hot_px : 50;
+                    osd_range_calibrate(px);
+                    printf("I,%lu,range_calibrated,A0=%lu,d0=%.0fcm\n",
+                           (unsigned long)now_ms(), (unsigned long)px, osd_range_get_d0());
+                    char cmd[32];
+                    snprintf(cmd, sizeof(cmd), "range cal 100\n");
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                }
+            }
+        }
+
+        /* 3. BACK on Wi-Fi screen: send atk stop plus subghz jam off plus findmy off as a single panic stop. */
+        if (ui_btn & UI_BTN_BACK) {
+            if (s_ui.screen == UI_SCREEN_WIFI_RADAR) {
+                const char *panic = "atk stop\nsubghz jam off\nfindmy off\n";
+                uart_write_bytes(COPROC_UART, panic, strlen(panic));
+                printf("I,%lu,PANIC_STOP,sent\n", (unsigned long)now_ms());
+            }
         }
 
         if (ui_btn != UI_BTN_NONE) {
@@ -851,6 +973,16 @@ void app_main(void)
         float contrast = (float)peak - mean;
         float snr = contrast / (sigma > 0.1f ? sigma : 1.0f);
         bool is_lens = (peak >= 12 && contrast >= 8.0f && snr >= 3.0f && hot >= 1 && hot <= 250);
+
+        /* Retro-Spot Area Ranging & Spatial Filter (Section 10) */
+        uint32_t spot_px = 0;
+        float spot_fill = 0.0f;
+        float d_range = osd_compute_retro_range(y_on, (uint8_t)thr, W, H, &spot_px, &spot_fill);
+        s_ui.optical.range_cm = d_range;
+        s_ui.optical.spot_fill = spot_fill;
+        s_ui.boss.optical_range_cm = d_range;
+        s_ui.boss.spot_px = spot_px;
+        s_ui.boss.spot_fill = spot_fill;
 
         /* Render difference image on display */
         for (int i = 0; i < W * H; ++i) {

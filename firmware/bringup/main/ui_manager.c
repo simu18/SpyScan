@@ -7,16 +7,170 @@
 #include "ui_manager.h"
 #include <stdio.h>
 #include <string.h>
+#include "esp_timer.h"
 
 static const char *s_menu_labels[UI_SCREEN_COUNT - 1] = {
     "1. OPTICAL RETROREFLECT",
-    "2. PASSIVE IR HUNTER",
-    "3. WI-FI PROXIMITY RADAR",
-    "4. FLASH STIMULUS PROOF",
-    "5. SUB-1GHz BUG HUNTER",
-    "6. BLE COVERT SNIFFER",
-    "7. SYSTEM DIAGNOSTICS"
+    "2. OPTICAL RANGING (O)",
+    "3. PASSIVE IR HUNTER",
+    "4. WI-FI PROXIMITY RADAR",
+    "5. FLASH STIMULUS PROOF",
+    "6. SUB-1GHz BUG HUNTER",
+    "7. BLE COVERT SNIFFER",
+    "8. SYSTEM DIAGNOSTICS"
 };
+
+/* Hostile RF Self-Detection Cache */
+static char s_hostile_technique[32] = {0};
+static uint32_t s_hostile_score = 0;
+static bool s_hostile_flagged = false;
+
+void ui_hostile_flag(const char *technique)
+{
+    if (technique && !s_hostile_flagged) {
+        strncpy(s_hostile_technique, technique, sizeof(s_hostile_technique) - 1);
+        s_hostile_flagged = true;
+    }
+}
+
+void ui_set_hostile_score(uint32_t score)
+{
+    s_hostile_score = score;
+    if (score > 0) s_hostile_flagged = true;
+}
+
+bool ui_get_hostile_status(char *out_technique, uint32_t *out_score)
+{
+    if (out_technique) strncpy(out_technique, s_hostile_technique, 31);
+    if (out_score) *out_score = s_hostile_score;
+    return s_hostile_flagged;
+}
+
+void ui_manager_feed_record(ui_state_t *ui, const char *line)
+{
+    if (!ui || !line || !line[0]) return;
+    ui->coproc.coprocessor_online = true;
+    ui->coproc.last_rx_ms = (uint32_t)(esp_timer_get_time() / 1000);
+
+    ui->boss.hostile_flagged = s_hostile_flagged;
+    ui->boss.hostile_score = s_hostile_score;
+    if (s_hostile_technique[0]) {
+        strncpy(ui->boss.hostile_technique, s_hostile_technique, sizeof(ui->boss.hostile_technique) - 1);
+    }
+
+    switch (line[0]) {
+        case 'R': {
+            /* R,<t>,<bssid>,<rtt>,<dist_cm>,<rssi>,<n> */
+            unsigned long t = 0, dist = 0;
+            int rtt = 0, rssi = 0, n = 0;
+            char mac[24] = {0};
+            if (sscanf(line, "R,%lu,%23[^,],%d,%lu,%d,%d", &t, mac, &rtt, &dist, &rssi, &n) >= 5) {
+                ui->boss.ftm_dist_cm = (uint16_t)dist;
+                ui->boss.ftm_rssi = (int8_t)rssi;
+                unsigned m[6];
+                if (sscanf(mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+                    for (int k = 0; k < 6; ++k) ui->boss.cached_bssid[k] = (uint8_t)m[k];
+                }
+            }
+            break;
+        }
+        case 'Y': {
+            /* Y,<t>,<ssid>,<seen|answered> */
+            if (strstr(line, "KARMA") || strstr(line, "answered")) {
+                ui_hostile_flag("KARMA");
+            }
+            break;
+        }
+        case 'Z': {
+            /* Z,<t>,<bssid>,<ssid>,<src> */
+            unsigned long t = 0;
+            char mac[24] = {0}, ssid[34] = {0}, src[16] = {0};
+            if (sscanf(line, "Z,%lu,%23[^,],%33[^,],%15s", &t, mac, ssid, src) >= 3) {
+                strncpy(ui->boss.cached_ssid, ssid, sizeof(ui->boss.cached_ssid) - 1);
+                unsigned m[6];
+                if (sscanf(mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+                    for (int k = 0; k < 6; ++k) ui->boss.cached_bssid[k] = (uint8_t)m[k];
+                }
+            }
+            break;
+        }
+        case 'U': {
+            /* U,<t>,<bssid>,<sta>,<info> */
+            break;
+        }
+        case 'J': {
+            /* J,<t>,WPA*01*... */
+            break;
+        }
+        case 'N': {
+            /* N,<t>,<bssid>,<delta>,<SPOOF_SUSPECT> */
+            if (strstr(line, "SPOOF")) {
+                ui_hostile_flag("SPOOF");
+            }
+            break;
+        }
+        case 'T': {
+            /* T,<t>,<bpm>,<snr>,<fill> */
+            unsigned long t = 0;
+            unsigned bpm = 0;
+            int snr = 0, fill = 0;
+            if (sscanf(line, "T,%lu,%u,%d,%d", &t, &bpm, &snr, &fill) >= 3) {
+                ui->boss.vitals_bpm = (uint16_t)bpm;
+                ui->boss.vitals_snr = (int16_t)snr;
+            }
+            break;
+        }
+        case 'D': {
+            /* D,<t>,<class>,<freq>,<duty> or D,<mean>,<class>,<hi> */
+            unsigned long t = 0, f = 0, d = 0;
+            char cls[20] = {0};
+            if (sscanf(line, "D,%lu,%19[^,],%lu,%lu", &t, cls, &f, &d) >= 2) {
+                strncpy(ui->boss.ir_class, cls, sizeof(ui->boss.ir_class) - 1);
+                ui->boss.ir_freq = f;
+                ui->boss.ir_duty = d;
+            }
+            break;
+        }
+        case 'O': {
+            /* O,<t>,<dist_cm>,<px>,<fill> */
+            unsigned long t = 0, px = 0;
+            float dist = 0, fill = 0;
+            if (sscanf(line, "O,%lu,%f,%lu,%f", &t, &dist, &px, &fill) >= 4) {
+                ui->boss.optical_range_cm = dist;
+                ui->boss.spot_px = px;
+                ui->boss.spot_fill = fill;
+                ui->optical.range_cm = dist;
+                ui->optical.spot_fill = fill;
+            }
+            break;
+        }
+        case 'A': {
+            if (strstr(line, "BEACON_FLOOD")) {
+                ui_hostile_flag("BEACON_FLOOD");
+            } else if (strstr(line, "KARMA")) {
+                ui_hostile_flag("KARMA");
+            } else if (strstr(line, "DEAUTH_STORM")) {
+                ui_hostile_flag("DEAUTH_STORM");
+            } else if (strstr(line, "SPOOF")) {
+                ui_hostile_flag("SPOOF");
+            } else {
+                /* Wi-Fi Beacon: A,<t_ms>,<ch>,<bssid>,<rssi>,<ssid> */
+                unsigned long t_ms = 0;
+                int ch = 0, rssi = 0;
+                char mac_str[24] = {0}, ssid[34] = {0};
+                if (sscanf(line, "A,%lu,%d,%23[^,],%d,%33s", &t_ms, &ch, mac_str, &rssi, ssid) >= 4) {
+                    ui->boss.cached_ch = (uint8_t)ch;
+                    if (ssid[0]) strncpy(ui->boss.cached_ssid, ssid, sizeof(ui->boss.cached_ssid) - 1);
+                    unsigned int m[6];
+                    if (sscanf(mac_str, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+                        for (int k = 0; k < 6; ++k) ui->boss.cached_bssid[k] = (uint8_t)m[k];
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
 
 void ui_manager_init(ui_state_t *ui)
 {
@@ -85,6 +239,16 @@ void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
                     ui->optical.aec = aec_steps[aec_i];
                 }
                 break;
+            case UI_SCREEN_RANGE:
+                if (btn_mask & UI_BTN_UP) {
+                    osd_range_off();
+                    ui->boss.optical_range_cm = 0;
+                    ui->optical.range_cm = 0;
+                } else if (btn_mask & UI_BTN_SEL) {
+                    uint32_t px = ui->optical.hot_px > 0 ? (uint32_t)ui->optical.hot_px : 50;
+                    osd_range_calibrate(px);
+                }
+                break;
             case UI_SCREEN_IR_HUNTER:
                 if (btn_mask & UI_BTN_SEL) {
                     ui->ir_hw_triggered = false;
@@ -110,21 +274,21 @@ static void render_menu(ui_state_t *ui, uint8_t *fb)
     osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
     osd_draw_header(fb, "SPYSCAN TSCM", ui->vbat, ui->bat_pct, "STANDBY", OSD_COLOR_GREEN);
 
-    osd_printf(fb, 10, 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SELECT INSTRUMENT (1-7):");
+    osd_printf(fb, 10, 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SELECT INSTRUMENT (1-8):");
 
     int num_items = UI_SCREEN_COUNT - 1;
     for (int i = 0; i < num_items; ++i) {
-        int y = 38 + i * 36;
+        int y = 38 + i * 32;
         bool is_sel = (i == ui->menu_cursor);
 
         if (is_sel) {
-            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 28, OSD_COLOR_CYAN);
-            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 28, OSD_COLOR_WHITE);
-            osd_printf(fb, 14, y + 10, OSD_COLOR_BLACK, OSD_TRANSPARENT, 1, "> %s", s_menu_labels[i]);
+            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_CYAN);
+            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_WHITE);
+            osd_printf(fb, 14, y + 9, OSD_COLOR_BLACK, OSD_TRANSPARENT, 1, "> %s", s_menu_labels[i]);
         } else {
-            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 28, OSD_COLOR_DARKGRAY);
-            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 28, OSD_COLOR_MIDGRAY);
-            osd_printf(fb, 14, y + 10, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "  %s", s_menu_labels[i]);
+            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_DARKGRAY);
+            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_MIDGRAY);
+            osd_printf(fb, 14, y + 9, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "  %s", s_menu_labels[i]);
         }
     }
 
@@ -154,7 +318,66 @@ static void render_optical(ui_state_t *ui, uint8_t *fb)
                ui->optical.use_off_axis ? "OFF-AX" : "ON-AX",
                ui->optical.fps);
 
-    osd_draw_footer(fb, "DIFF", "AEC", "MENU");
+    /* Range and Probe Affordance */
+    float d_cm = (ui->boss.optical_range_cm > 0.0f) ? ui->boss.optical_range_cm : ui->optical.range_cm;
+    if (d_cm > 0.0f) {
+        osd_printf(fb, 10, 40, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "RANGE %.1fm", d_cm / 100.0f);
+    }
+    osd_draw_badge(fb, 8, 22, "PROBE: HOLD SEL", OSD_COLOR_WHITE, OSD_COLOR_NAVY);
+
+    osd_draw_footer(fb, "DIFF", "AEC|PROBE", "MENU");
+}
+
+static void render_range(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "2. OPTICAL RANGE", ui->vbat, ui->bat_pct,
+                    osd_range_is_calibrated() ? "CALIBRATED" : "UNCAL",
+                    osd_range_is_calibrated() ? OSD_COLOR_GREEN : OSD_COLOR_YELLOW);
+
+    /* Target Distance Big Display Card */
+    osd_fill_rect(fb, 8, 24, OSD_WIDTH - 16, 80, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, 24, OSD_WIDTH - 16, 80, OSD_COLOR_MIDGRAY);
+
+    float d_cm = (ui->boss.optical_range_cm > 0.0f) ? ui->boss.optical_range_cm : ui->optical.range_cm;
+    if (d_cm > 0.0f) {
+        osd_printf(fb, 16, 32, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "TARGET DISTANCE (CAT-EYE):");
+        osd_printf(fb, 24, 52, OSD_COLOR_GREEN, OSD_TRANSPARENT, 3, "%.2f m", d_cm / 100.0f);
+        osd_printf(fb, 160, 68, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1, "(%.0f cm)", d_cm);
+    } else {
+        osd_printf(fb, 16, 32, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "TARGET DISTANCE (CAT-EYE):");
+        osd_printf(fb, 24, 54, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 2, "--.- m (SEARCH)");
+    }
+
+    /* Calibration Card */
+    osd_fill_rect(fb, 8, 112, OSD_WIDTH - 16, 86, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, 112, OSD_WIDTH - 16, 86, OSD_COLOR_MIDGRAY);
+
+    osd_printf(fb, 14, 120, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "CALIBRATION REFERENCE:");
+    if (osd_range_is_calibrated()) {
+        osd_printf(fb, 14, 136, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+                   "A0 = %.0f px  @ d0 = %.0f cm", osd_range_get_cal(), osd_range_get_d0());
+        osd_printf(fb, 14, 154, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "STATUS: READY (d ~= d0*sqrt(A0/A))");
+        osd_printf(fb, 14, 172, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "[SEL]: RE-CAL   [^]: RESET");
+    } else {
+        osd_printf(fb, 14, 136, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1, "STATUS: NOT CALIBRATED");
+        osd_printf(fb, 14, 154, OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1, "PROMPT: Hold lens at 1.0 m (100cm)");
+        osd_printf(fb, 14, 172, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "PRESS [SELECT] TO LOCK CALIBRATION");
+    }
+
+    /* Spot Telemetry Card */
+    osd_fill_rect(fb, 8, 206, OSD_WIDTH - 16, 68, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, 206, OSD_WIDTH - 16, 68, OSD_COLOR_MIDGRAY);
+    osd_printf(fb, 14, 214, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "RETROREFLECTION TELEMETRY:");
+    osd_printf(fb, 14, 230, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
+               "SPOT AREA: %lu px (HOT:%d)",
+               (unsigned long)(ui->boss.spot_px > 0 ? ui->boss.spot_px : ui->optical.hot_px),
+               ui->optical.hot_px);
+    osd_printf(fb, 14, 246, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+               "FILL FACTOR: %.2f  (THR > 0.35)",
+               ui->boss.spot_fill > 0.0f ? ui->boss.spot_fill : ui->optical.spot_fill);
+
+    osd_draw_footer(fb, "RESET", "CAL", "MENU");
 }
 
 static void render_ir_hunter(ui_state_t *ui, uint8_t *fb)
@@ -395,23 +618,37 @@ static void render_ble_sniffer(ui_state_t *ui, uint8_t *fb)
 static void render_diagnostics(ui_state_t *ui, uint8_t *fb)
 {
     osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "7. DIAGNOSTICS", ui->vbat, ui->bat_pct, "OK", OSD_COLOR_GREEN);
+    osd_draw_header(fb, "8. DIAGNOSTICS", ui->vbat, ui->bat_pct, "OK", OSD_COLOR_GREEN);
 
-    osd_fill_rect(fb, 8, 24, OSD_WIDTH - 16, 240, OSD_COLOR_DARKGRAY);
-    osd_draw_rect(fb, 8, 24, OSD_WIDTH - 16, 240, OSD_COLOR_MIDGRAY);
+    int top_y = 24;
 
-    osd_printf(fb, 14, 32, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "HARDWARE TELEMETRY:");
-    osd_printf(fb, 14, 50, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FW: SPYSCAN V1.0-RELEASE");
-    osd_printf(fb, 14, 68, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "VBAT: %.2f V (%d%%)", ui->vbat, ui->bat_pct);
-    osd_printf(fb, 14, 86, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "CAM: OV3660 (QVGA RGB)");
-    osd_printf(fb, 14, 104, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FPS: %.1f FPS", ui->optical.fps);
-    osd_printf(fb, 14, 122, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1,
+    /* HOSTILE RF Banner fed by 'A' and hostile_score info line */
+    if (ui->boss.hostile_flagged || ui->boss.hostile_score > 0) {
+        osd_fill_rect(fb, 8, top_y, OSD_WIDTH - 16, 26, OSD_COLOR_RED);
+        osd_draw_rect(fb, 8, top_y, OSD_WIDTH - 16, 26, OSD_COLOR_WHITE);
+        osd_printf(fb, 14, top_y + 8, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
+                   "! HOSTILE RF: %s (%lu) !",
+                   ui->boss.hostile_technique[0] ? ui->boss.hostile_technique : "DETECTED",
+                   (unsigned long)ui->boss.hostile_score);
+        top_y += 30;
+    }
+
+    int card_h = OSD_HEIGHT - top_y - 20;
+    osd_fill_rect(fb, 8, top_y, OSD_WIDTH - 16, card_h, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, top_y, OSD_WIDTH - 16, card_h, OSD_COLOR_MIDGRAY);
+
+    osd_printf(fb, 14, top_y + 8, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "HARDWARE TELEMETRY:");
+    osd_printf(fb, 14, top_y + 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FW: SPYSCAN V1.0-BOSS");
+    osd_printf(fb, 14, top_y + 40, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "VBAT: %.2f V (%d%%)", ui->vbat, ui->bat_pct);
+    osd_printf(fb, 14, top_y + 56, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "CAM: OV3660 (QVGA RGB)");
+    osd_printf(fb, 14, top_y + 72, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FPS: %.1f FPS", ui->optical.fps);
+    osd_printf(fb, 14, top_y + 88, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1,
                "COPROC: %s", ui->coproc.coprocessor_online ? "ONLINE (UART 115k)" : "OFFLINE (HUNTING)");
-    osd_printf(fb, 14, 140, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "WIFI RSSI: %d dBm", ui->coproc.wifi.rssi);
-    osd_printf(fb, 14, 158, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SUBGHZ RSSI: %d dBm", ui->coproc.subghz.rssi_inst);
-    osd_printf(fb, 14, 176, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "PSRAM: 8192 KB OCTAL");
-    osd_printf(fb, 14, 194, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "IR RX: GPIO 3 (TSOP)");
-    osd_printf(fb, 14, 212, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "LCD: 240x320 PORTRAIT");
+    osd_printf(fb, 14, top_y + 104, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "WIFI RSSI: %d dBm", ui->coproc.wifi.rssi);
+    osd_printf(fb, 14, top_y + 120, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SUBGHZ RSSI: %d dBm", ui->coproc.subghz.rssi_inst);
+    osd_printf(fb, 14, top_y + 136, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "PSRAM: 8192 KB OCTAL");
+    osd_printf(fb, 14, top_y + 152, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "IR RX: GPIO 3 (TSOP)");
+    osd_printf(fb, 14, top_y + 168, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "LCD: 240x320 PORTRAIT");
 
     osd_draw_footer(fb, "CAL", "TEST", "MENU");
 }
@@ -426,6 +663,9 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
             break;
         case UI_SCREEN_OPTICAL:
             render_optical(ui, fb);
+            break;
+        case UI_SCREEN_RANGE:
+            render_range(ui, fb);
             break;
         case UI_SCREEN_IR_HUNTER:
             render_ir_hunter(ui, fb);
