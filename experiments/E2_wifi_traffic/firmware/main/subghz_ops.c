@@ -15,7 +15,7 @@
 #include "spyscan_out.h"
 #include <string.h>
 
-static const char *TAG = "subghz";
+static const char *TAG __attribute__((unused)) = "subghz";
 
 #define RMT_RES_HZ 1000000
 #define MAX_SYM 8192
@@ -90,7 +90,7 @@ size_t subghz_record(uint32_t window_ms) {
 
   cc1101_async_rx(); /* OOK async RX, PKTCTRL0 = 0x32 */
 
-  rmt_rx_enable(s_rx);
+  rmt_enable(s_rx);
   rmt_receive_config_t rc = {
       .signal_range_min_ns = 200,
       .signal_range_max_ns = 60000000,
@@ -101,7 +101,7 @@ size_t subghz_record(uint32_t window_ms) {
   uint32_t t0 = now_ms();
   while (!s_nsym && now_ms() - t0 < window_ms)
     vTaskDelay(1);
-  rmt_rx_disable(s_rx);
+  rmt_disable(s_rx);
 
   size_t n = s_nsym;
   if (n && s_sym[n - 1].duration1 == 0)

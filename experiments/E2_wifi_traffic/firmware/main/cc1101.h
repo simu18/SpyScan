@@ -36,7 +36,6 @@ extern "C" {
 #define PIN_CC1101_MOSI 11
 #define PIN_CC1101_SCK 12
 #define PIN_CC1101_MISO 13
-#define PIN_CC1101_GDO0 9
 
 /* CC1101 Command Strobes */
 #define CC1101_SRES 0x30    /* Reset chip */

@@ -26,6 +26,7 @@
  *   stat           print counters
  *   reset          clear the device table
  */
+#include "ble_spam.h"
 #include "camfingerprint.h"
 #include "spyscan_offense.h"
 #include "spyscan_out.h"
@@ -102,7 +103,7 @@ static inline uint32_t now_ms(void) {
 }
 
 /* ------------------------------------------------------------------ */
-static void out(const char *fmt, ...) {
+void sc_out(const char *fmt, ...) {
   char buf[256];
   va_list ap;
   va_start(ap, fmt);
@@ -114,6 +115,7 @@ static void out(const char *fmt, ...) {
     uart_write_bytes(COPROC_UART, buf, len);
   }
 }
+#define out sc_out
 
 #define MACFMT "%02x:%02x:%02x:%02x:%02x:%02x"
 #define MACARG(m) (m)[0], (m)[1], (m)[2], (m)[3], (m)[4], (m)[5]
@@ -341,11 +343,6 @@ static void handle(const pkt_rec_t *r) {
   bool to_ds = r->fc1 & 0x01;
   bool from_ds = r->fc1 & 0x02;
 
-  const uint8_t *bssid = (r.fc1 & 0x01) ? r.a1 : r.a2;
-  const uint8_t *sta = (r.fc1 & 0x01) ? r.a2 : r.a1;
-  cap_note(bssid, sta, eap, elen);
-  fp_note_eapol(sta, bssid, r.t_ms);
-
   /* Transmitter = addr2 */
   sta_t *tx = dev_get(r->a2, r->t_ms);
   tx->tx_b += r->len;
@@ -457,16 +454,11 @@ static void agg_task(void *arg) {
         next_bin = t + s_bin_ms; /* fell behind */
     }
     if (s_hop_ms && !off_suppressed() && (int32_t)(t - next_hop) >= 0) {
-
-      if (off_state() != ATK_IDLE || csi_armed()) {
-        held = true;
-      } else {
-        held = false;
+      if (off_state() == ATK_IDLE && !csi_armed()) {
         hop_ch = (hop_ch % 13) + 1;
         esp_wifi_set_channel(hop_ch, WIFI_SECOND_CHAN_NONE);
         s_channel = hop_ch;
       }
-
       next_hop = t + s_hop_ms;
     }
     if ((int32_t)(t - next_heartbeat) >= 0) {
@@ -568,6 +560,7 @@ static void subghz_task(void *arg) {
 
 /* ------------------------------------------------------------------ */
 static void cmd_task(void *arg) {
+  static size_t s_subghz_recorded_syms = 0;
   char line[96];
   int n = 0;
   uint8_t c;
@@ -652,9 +645,7 @@ static void cmd_task(void *arg) {
       } else {
         out("I,%lu,subghz_unknown,%s\n", (unsigned long)t, subcmd);
       }
-    }
-  }
-  else if (strncmp(line, "atk ", 4) == 0) {
+    } else if (strncmp(line, "atk ", 4) == 0) {
     if (strncmp(line + 4, "stop", 4) == 0) {
       off_stop();
     } else if (strncmp(line + 4, "beacon ", 7) == 0) {
@@ -702,17 +693,17 @@ static void cmd_task(void *arg) {
     }
   }
   else if (strncmp(line, "subghz rec", 10) == 0) {
-    size_t n = subghz_record((uint32_t)atoi(line + 11));
+    s_subghz_recorded_syms = subghz_record((uint32_t)atoi(line + 11));
     sc_out("G,%lu,%lu,%u,rec\n", (unsigned long)t, cc1101_freq_khz(),
-           (unsigned)n);
+           (unsigned)s_subghz_recorded_syms);
   }
   else if (strncmp(line, "subghz play", 11) == 0) {
     int reps = atoi(line + 12);
     if (reps <= 0)
       reps = 3;
-    esp_err_t e = subghz_replay(n_sym, (uint8_t)reps);
+    esp_err_t e = subghz_replay(s_subghz_recorded_syms, (uint8_t)reps);
     sc_out("G,%lu,%lu,%u,play,%s\n", (unsigned long)t, cc1101_freq_khz(),
-           (unsigned)n_sym, e == ESP_OK ? "ok" : "fail");
+           (unsigned)s_subghz_recorded_syms, e == ESP_OK ? "ok" : "fail");
   }
   else if (strncmp(line, "subghz jam ", 11) == 0) {
     subghz_jam(strncmp(line + 12, "on", 2) == 0);
@@ -729,8 +720,8 @@ static void cmd_task(void *arg) {
       }
       fp_probe(bb, ss);
     }
-
-    else if (strncmp(line, "mark ", 5) == 0) {
+  }
+  else if (strncmp(line, "mark ", 5) == 0) {
       out("M,%lu,%s\n", (unsigned long)t, line + 5);
     } else if (strcmp(line, "stat") == 0) {
       out("I,%lu,stat,rx=%lu,drops=%lu,ch=%u\n", (unsigned long)t,
