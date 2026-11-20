@@ -57,3 +57,14 @@ python tools/e2/fake_device.py          # prints e.g. /dev/ttys012
 python tools/e2/e2_capture.py --port /dev/ttys012 challenge --channel 6 --k 12 --t 2 --baseline 2
 ```
 The fake device produces SYNTHETIC data, for testing the tools only.
+
+## Passive Wi-Fi disconnect monitoring
+
+Every five seconds the coprocessor reports
+`I,<t_ms>,wifi_disconnects,broadcast=<count>,threshold_exceeded=<0|1>`
+over USB serial and the existing UART telemetry link. The count covers broadcast
+deauthentication and disassociation frames processed since the previous report.
+More than 20 observed frames sets the flag. Check the periodic `drops` counter
+and channel settings when interpreting counts. Channel hopping samples each
+channel intermittently. The flag indicates unusual activity and cannot establish
+the sender or intent.

@@ -1,0 +1,160 @@
+/*
+ * subghz_ops.c — CC1101 async-OOK record / replay / jam via RMT.
+ *
+ * RX data comes in on GDO2, TX data goes out on GDO0. Separate pins, separate
+ * RMT channels, so RX stays armed during transmit.
+ */
+#include "cc1101.h"
+#include "driver/rmt_encoder.h"
+#include "driver/rmt_rx.h"
+#include "driver/rmt_tx.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "spyscan_out.h"
+#include <string.h>
+
+static const char *TAG = "subghz";
+
+#define RMT_RES_HZ 1000000
+#define MAX_SYM 8192
+
+static rmt_channel_handle_t s_rx, s_tx;
+static rmt_encoder_handle_t s_copy;
+static rmt_symbol_word_t s_sym[MAX_SYM];
+static volatile size_t s_nsym = 0;
+static volatile bool s_jamming = false;
+static bool s_rmt_up = false;
+
+static inline uint32_t now_ms(void) {
+  return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static bool IRAM_ATTR on_rx_done(rmt_channel_handle_t ch,
+                                 const rmt_rx_done_event_data_t *ed,
+                                 void *ctx) {
+  s_nsym = ed->num_symbols;
+  return false;
+}
+
+esp_err_t subghz_begin(void) {
+  if (s_rmt_up)
+    return ESP_OK;
+
+  rmt_rx_channel_config_t rc = {
+      .gpio_num = PIN_CC1101_GDO2,
+      .clk_src = RMT_CLK_SRC_DEFAULT,
+      .resolution_hz = RMT_RES_HZ,
+      .mem_block_symbols = 512,
+      .flags.with_dma = true,
+  };
+  esp_err_t e = rmt_new_rx_channel(&rc, &s_rx);
+  if (e != ESP_OK)
+    return e;
+
+  rmt_rx_event_callbacks_t cbs = {.on_recv_done = on_rx_done};
+  rmt_rx_register_event_callbacks(s_rx, &cbs, NULL);
+  rmt_enable(s_rx);
+
+  rmt_tx_channel_config_t tc = {
+      .gpio_num = PIN_CC1101_GDO0,
+      .clk_src = RMT_CLK_SRC_DEFAULT,
+      .resolution_hz = RMT_RES_HZ,
+      .mem_block_symbols = 512,
+      .trans_queue_depth = 4,
+  };
+  e = rmt_new_tx_channel(&tc, &s_tx);
+  if (e != ESP_OK)
+    return e;
+
+  rmt_copy_encoder_config_t cec = {};
+  e = rmt_new_copy_encoder(&cec, &s_copy);
+  if (e != ESP_OK)
+    return e;
+
+  e = rmt_enable(s_tx);
+  if (e != ESP_OK)
+    return e;
+
+  s_rmt_up = true;
+  return ESP_OK;
+}
+
+/* Capture one burst. Returns symbol count, 0 on timeout/noise. */
+size_t subghz_record(uint32_t window_ms) {
+  if (!s_rmt_up && subghz_begin() != ESP_OK)
+    return 0;
+  if (s_jamming)
+    return 0;
+
+  cc1101_async_rx(); /* OOK async RX, PKTCTRL0 = 0x32 */
+
+  rmt_rx_enable(s_rx);
+  rmt_receive_config_t rc = {
+      .signal_range_min_ns = 200,
+      .signal_range_max_ns = 60000000,
+  };
+  s_nsym = 0;
+  rmt_receive(s_rx, s_sym, sizeof s_sym, &rc);
+
+  uint32_t t0 = now_ms();
+  while (!s_nsym && now_ms() - t0 < window_ms)
+    vTaskDelay(1);
+  rmt_rx_disable(s_rx);
+
+  size_t n = s_nsym;
+  if (n && s_sym[n - 1].duration1 == 0)
+    n--; /* trim terminator */
+  if (n < 24)
+    return 0; /* noise blip */
+  return n;
+}
+
+esp_err_t subghz_replay(size_t n, uint8_t times) {
+  if (!s_rmt_up || n < 8)
+    return ESP_ERR_INVALID_ARG;
+
+  cc1101_async_tx();
+  rmt_transmit_config_t tc = {.loop_count = 0};
+  for (uint8_t i = 0; i < times; i++) {
+    esp_err_t e =
+        rmt_transmit(s_tx, s_copy, s_sym, n * sizeof(rmt_symbol_word_t), &tc);
+    if (e != ESP_OK)
+      return e;
+    rmt_tx_wait_all_done(s_tx, 1000);
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  cc1101_async_rx();
+  return ESP_OK;
+}
+
+esp_err_t subghz_jam(bool on) {
+  if (on) {
+    if (!s_rmt_up && subghz_begin() != ESP_OK)
+      return ESP_FAIL;
+    if (s_jamming)
+      return ESP_OK;
+    cc1101_async_tx();
+
+    /* One 2 kHz square-wave symbol, transmitted forever. Chops the OOK
+       carrier at audio rate, which is what deafens AM receivers. */
+    static rmt_symbol_word_t sq = {
+        .level0 = 1, .duration0 = 250, .level1 = 0, .duration1 = 250};
+    rmt_transmit_config_t tc = {.loop_count = -1};
+    rmt_transmit(s_tx, s_copy, &sq, sizeof sq, &tc);
+    s_jamming = true;
+    sc_out("G,%lu,%lu,0,jam_on\n", (unsigned long)now_ms(), cc1101_freq_khz());
+  } else {
+    if (!s_jamming)
+      return ESP_OK;
+    rmt_disable(s_tx);
+    rmt_enable(s_tx);
+    s_jamming = false;
+    cc1101_async_rx();
+    sc_out("G,%lu,%lu,0,jam_off\n", (unsigned long)now_ms(), cc1101_freq_khz());
+  }
+  return ESP_OK;
+}
+
+bool subghz_jamming(void) { return s_jamming; }
