@@ -1,0 +1,72 @@
+#include "findmy.h"
+#include "esp_gap_ble_api.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "spyscan_out.h"
+#include <string.h>
+
+static uint8_t s_findmy_pubkey[28];
+
+bool findmy_keygen(void) {
+  esp_fill_random(s_findmy_pubkey, sizeof(s_findmy_pubkey));
+  return true;
+}
+
+/* 35 bytes: AD len 0x1E, mfr, Apple, type 0x12, len 0x19, status, 28-byte X. */
+static size_t findmy_payload(uint8_t *out) {
+  uint8_t *p = out;
+  *p++ = 0x1E;
+  *p++ = 0xFF;
+  *p++ = 0x4C;
+  *p++ = 0x00;
+  *p++ = 0x12;
+  *p++ = 0x19;
+  *p++ = 0x00; /* 0x01 = separated */
+  memcpy(p, s_findmy_pubkey, 28);
+  p += 28;
+  return (size_t)(p - out);
+}
+
+void findmy_broadcast(uint8_t rounds) {
+  if (!findmy_keygen()) {
+    sc_out("X,0,findmy,0,keygen_fail\n");
+    return;
+  }
+
+  esp_ble_gap_ext_adv_params_t par = {
+      .type = ESP_BLE_GAP_SET_EXT_ADV_PROP_NONCONN_NONSCANNABLE_UNDIRECTED,
+      .interval_min = 0x00A0,
+      .interval_max = 0x00A0,
+      .channel_map = ADV_CHNL_ALL,
+      .own_addr_type = BLE_ADDR_TYPE_RANDOM,
+      .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+      .primary_phy = ESP_BLE_GAP_PHY_1M,
+      .secondary_phy = ESP_BLE_GAP_PHY_2M,
+      .sid = 0,
+      .scan_req_notif = false,
+  };
+  uint8_t inst = 0;
+  esp_ble_gap_ext_adv_set_params(inst, &par);
+
+  uint8_t pl[40];
+  size_t n = findmy_payload(pl);
+  esp_ble_gap_config_ext_adv_data_raw(inst, (uint32_t)n, pl);
+  vTaskDelay(pdMS_TO_TICKS(80));
+
+  esp_ble_gap_ext_adv_t ext_adv = {
+      .instance = inst,
+      .duration = 0,
+      .max_events = 0,
+  };
+  esp_ble_gap_ext_adv_start(1, &ext_adv);
+
+  sc_out("X,%lu,findmy,%u,live\n", (unsigned long)(esp_timer_get_time() / 1000),
+         rounds);
+}
+
+void findmy_stop(void) {
+  uint8_t inst = 0;
+  esp_ble_gap_ext_adv_stop(1, &inst);
+}

@@ -28,20 +28,18 @@ static const uint8_t FASTPAIR[] = {0x03, 0x03, 0x2C, 0xFE, 0x06, 0x16, 0x2C,
 
 static bool s_bt_up = false;
 
-static esp_ble_adv_params_t ADV = {
-    .adv_int_min = 0x20,
-    .adv_int_max = 0x20,
-    .adv_type = ADV_TYPE_IND,
-    .own_addr_type = BLE_ADDR_TYPE_RANDOM,
+static esp_ble_gap_ext_adv_params_t EXT_ADV = {
+    .type = ESP_BLE_GAP_SET_EXT_ADV_PROP_LEGACY_IND,
+    .interval_min = 0x20,
+    .interval_max = 0x20,
     .channel_map = ADV_CHNL_ALL,
-    .adv_filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+    .own_addr_type = BLE_ADDR_TYPE_RANDOM,
+    .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+    .primary_phy = ESP_BLE_GAP_PHY_1M,
+    .secondary_phy = ESP_BLE_GAP_PHY_1M,
+    .sid = 0,
+    .scan_req_notif = false,
 };
-
-static void gap_cb(esp_gap_ble_cb_event_t ev, esp_ble_gap_cb_param_t *p) {
-  if (ev == ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT) {
-    esp_ble_gap_start_advertising(&ADV);
-  }
-}
 
 bool ble_up(void) {
   if (s_bt_up)
@@ -56,7 +54,6 @@ bool ble_up(void) {
     return false;
   if (esp_bluedroid_enable() != ESP_OK)
     return false;
-  esp_ble_gap_register_callback(gap_cb);
   s_bt_up = true;
   ESP_LOGI(TAG, "BLE controller up");
   return true;
@@ -65,7 +62,8 @@ bool ble_up(void) {
 void ble_down(void) {
   if (!s_bt_up)
     return;
-  esp_ble_gap_stop_advertising();
+  uint8_t inst = 0;
+  esp_ble_gap_ext_adv_stop(1, &inst);
   esp_bluedroid_disable();
   esp_bluedroid_deinit();
   esp_bt_controller_disable();
@@ -74,9 +72,17 @@ void ble_down(void) {
 }
 
 static void adv_once(const uint8_t *data, size_t len) {
-  esp_ble_gap_config_adv_data_raw((uint8_t *)data, (uint32_t)len);
+  uint8_t inst = 0;
+  esp_ble_gap_ext_adv_set_params(inst, &EXT_ADV);
+  esp_ble_gap_config_ext_adv_data_raw(inst, (uint32_t)len, data);
+  esp_ble_gap_ext_adv_t ext_adv = {
+      .instance = inst,
+      .duration = 0,
+      .max_events = 0,
+  };
+  esp_ble_gap_ext_adv_start(1, &ext_adv);
   vTaskDelay(pdMS_TO_TICKS(60));
-  esp_ble_gap_stop_advertising();
+  esp_ble_gap_ext_adv_stop(1, &inst);
 }
 
 void ble_flood(uint16_t rounds) {

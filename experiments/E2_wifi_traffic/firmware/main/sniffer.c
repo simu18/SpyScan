@@ -31,6 +31,13 @@
 #include "spyscan_offense.h"
 #include "spyscan_out.h"
 #include "subghz_ops.h"
+#include "wifi_advanced.h"
+#include "seqwatch.h"
+#include "selfdetect.h"
+#include "ftm_ranger.h"
+#include "csi_vitals.h"
+#include "findmy.h"
+
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -57,7 +64,7 @@
 
 #define MAX_DEV 64 /* tracked MACs; LRU replacement when full */
 #define MAX_AP 32
-#define PKT_QUEUE_LEN 1024
+#define PKT_QUEUE_LEN 2048
 
 /* ------------------------------------------------------------------ */
 /* Compact record passed from the Wi-Fi callback to the aggregator.   */
@@ -115,7 +122,6 @@ void sc_out(const char *fmt, ...) {
     uart_write_bytes(COPROC_UART, buf, len);
   }
 }
-#define out sc_out
 
 #define MACFMT "%02x:%02x:%02x:%02x:%02x:%02x"
 #define MACARG(m) (m)[0], (m)[1], (m)[2], (m)[3], (m)[4], (m)[5]
@@ -192,6 +198,8 @@ static bool is_broadcast_disconnect(uint8_t fc0, const uint8_t *destination) {
 static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   if (type != WIFI_PKT_DATA && type != WIFI_PKT_MGMT)
     return;
+  static uint32_t s_probe_cache; /* unused guard, keeps decls local */
+  (void)s_probe_cache;
   const wifi_promiscuous_pkt_t *p = (const wifi_promiscuous_pkt_t *)buf;
   const uint8_t *h = p->payload;
   uint16_t len = p->rx_ctrl.sig_len;
@@ -212,6 +220,15 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   r.ssid[0] = 0;
   r.vendor[0] = 0;
 
+  if (type == WIFI_PKT_MGMT && h[0] == 0x80) {
+    seq_check(h + 16, ((uint16_t)h[22] | ((uint16_t)h[23] << 8)) >> 4,
+              now_ms());
+    sd_beacon(h + 16, now_ms());
+  }
+  if (type == WIFI_PKT_MGMT && h[0] == 0x50) {
+    hunt_frame(h, len, 0x50, now_ms());
+  }
+
   /* Beacon: type 0 (mgmt), subtype 8 -> fc0 == 0x80. SSID IE at offset 36. */
   if (type == WIFI_PKT_MGMT && h[0] == 0x80 && len > 38 && h[36] == 0) {
     uint8_t sl = h[37];
@@ -229,6 +246,13 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     /* Probe Request (0x40), Assoc Request (0x00), Reassoc (0x20) */
     uint16_t offset = (h[0] == 0x40) ? 24 : 28;
     parse_wps_vendor(h, len, offset, r.vendor, sizeof r.vendor);
+    if (h[0] == 0x40)
+      karma_probe(h, len, r.ch, r.t_ms);
+    else
+      hunt_frame(h, len, h[0], r.t_ms);
+    /* cache the SSID so a PMKID line can carry it */
+    if (h[0] == 0x00 && len > 30 && h[28] == 0x00 && h[29] <= 32)
+      pmkid_cache_ssid(h + 30, h[29]);
   } else if (type == WIFI_PKT_MGMT && h[0] != 0xc0 && h[0] != 0xa0) {
     return; /* other management frames are not needed for E2 */
   }
@@ -241,9 +265,15 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
       if (llc[0] == 0xaa && llc[1] == 0xaa && llc[3] == 0x00 &&
           llc[6] == 0x88 && llc[7] == 0x8e) {
         const uint8_t *eap = llc + 8;
-        uint16_t elen = len - off - 8;
-        cap_note(r.a1, r.a2, eap, elen);
-        fp_note_eapol(r.a2, r.a1, r.t_ms);
+        uint16_t elen = (uint16_t)(len - off - 8);
+        const uint8_t *bssid = (r.fc1 & 0x01) ? r.a1 : r.a2;
+        const uint8_t *sta = (r.fc1 & 0x01) ? r.a2 : r.a1;
+        cap_note(bssid, sta, eap, elen);
+        fp_note_eapol(sta, bssid, r.t_ms);
+        uint16_t ki = ((uint16_t)eap[5] << 8) | eap[6];
+        if (ki & 0x0080)
+          wps_m1_identity(eap, elen, bssid, sta);
+        pmkid_extract(bssid, sta, eap, elen);
       }
     }
   }
@@ -308,7 +338,7 @@ static void ap_seen(const pkt_rec_t *r) {
       abs(r->rssi - s_ap_entries[idx].last_rssi) >= 3) {
     s_ap_entries[idx].last_out_ms = r->t_ms;
     s_ap_entries[idx].last_rssi = r->rssi;
-    out("A,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
+    sc_out("A,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
         MACARG(r->a2), r->rssi, r->ssid);
   }
 }
@@ -332,7 +362,7 @@ static void handle(const pkt_rec_t *r) {
       d->rssi_sum += r->rssi;
       d->rssi_n++;
       d->last_seen_ms = r->t_ms;
-      out("V,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
+      sc_out("V,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
           MACARG(r->a2), r->rssi, r->vendor);
     }
     return;
@@ -359,7 +389,7 @@ static void handle(const pkt_rec_t *r) {
 
   /* Per-packet capture of one device for periodicity analysis (Method 1.2). */
   if (s_focus_on && memcmp(r->a2, s_focus, 6) == 0)
-    out("P,%lu,%u\n", (unsigned long)r->t_ms, r->len);
+    sc_out("P,%lu,%u\n", (unsigned long)r->t_ms, r->len);
   if (to_ds && !from_ds) {
     tx->role = 'S';
     memcpy(tx->bssid, r->a1, 6);
@@ -393,7 +423,7 @@ static void flush_bin(uint32_t t_end) {
       continue;
     int rssi = d->rssi_n ? (int)(d->rssi_sum / d->rssi_n) : 0;
     /* Fields 1..10 unchanged (back-compatible); 11..14 = tx size histogram. */
-    out("B,%lu,%u," MACFMT ",%lu,%lu,%lu,%lu,%d,%c," MACFMT
+    sc_out("B,%lu,%u," MACFMT ",%lu,%lu,%lu,%lu,%d,%c," MACFMT
         ",%lu,%lu,%lu,%lu\n",
         (unsigned long)t_end, d->ch, MACARG(d->mac), (unsigned long)d->tx_b,
         (unsigned long)d->tx_n, (unsigned long)d->rx_b, (unsigned long)d->rx_n,
@@ -412,17 +442,13 @@ static void agg_task(void *arg) {
   uint32_t next_bin = now_ms() + s_bin_ms;
   uint32_t next_hop = now_ms() + (s_hop_ms ? s_hop_ms : 1000);
   uint32_t next_stat = now_ms() + 5000;
+  uint32_t next_fp = now_ms() + 250;
+  uint32_t next_vitals = now_ms() + 5000;
+  uint32_t next_sd = now_ms() + 500;
   uint32_t next_heartbeat = now_ms() + 1000;
   uint32_t next_tracker = now_ms() + 500;
-  uint32_t next_fp = now_ms() + 250;
   uint8_t hop_ch = 1;
-  uint32_t t = now_ms();
   unsigned broadcast_disconnects = 0;
-
-  if ((int32_t)(t - next_fp) >= 0) {
-    fp_tick(t);
-    next_fp = t + 250;
-  }
 
   for (;;) {
     int drained = 0;
@@ -462,7 +488,7 @@ static void agg_task(void *arg) {
       next_hop = t + s_hop_ms;
     }
     if ((int32_t)(t - next_heartbeat) >= 0) {
-      out("H,%lu,COPROC_ALIVE\n", (unsigned long)t);
+      sc_out("H,%lu,COPROC_ALIVE\n", (unsigned long)t);
       next_heartbeat = t + 1000;
     }
     if ((int32_t)(t - next_tracker) >= 0) {
@@ -496,21 +522,31 @@ static void agg_task(void *arg) {
           dist_cm = 10;
         if (dist_cm > 999)
           dist_cm = 999;
-        out("L,%d,%d,%d,%d\n", active_cnt, threat_type, best_rssi, dist_cm);
+        sc_out("L,%d,%d,%d,%d\n", active_cnt, threat_type, best_rssi, dist_cm);
       }
       next_tracker = t + 500;
     }
+    if ((int32_t)(t - next_fp) >= 0) {
+      fp_tick(t);
+      next_fp = t + 250;
+    }
+    if ((int32_t)(t - next_vitals) >= 0) {
+      vitals_analyse();
+      next_vitals = t + 5000;
+    }
+    if ((int32_t)(t - next_sd) >= 0) {
+      sd_decay(t);
+      next_sd = t + 500;
+    }
     if ((int32_t)(t - next_stat) >= 0) {
-      out("I,%lu,stat,rx=%lu,drops=%lu,ch=%u,bin=%lu,hop=%lu,heap=%lu\n",
+      sc_out("I,%lu,stat,rx=%lu,drops=%lu,ch=%u,bin=%lu,hop=%lu,heap=%lu\n",
           (unsigned long)t, (unsigned long)s_rx_total, (unsigned long)s_drops,
           s_channel, (unsigned long)s_bin_ms, (unsigned long)s_hop_ms,
           (unsigned long)esp_get_free_heap_size());
-      out("I,%lu,wifi_disconnects,broadcast=%u,threshold_exceeded=%u\n",
+      sc_out("I,%lu,wifi_disconnects,broadcast=%u,threshold_exceeded=%u\n",
           (unsigned long)t, broadcast_disconnects,
           (unsigned)(broadcast_disconnects > 20));
-      broadcast_disconnects = 0;
-      next_stat = t + 5000;
-
+      sc_out("I,%lu,hostile_score,%u\n", (unsigned long)t, sd_score());
       off_hostile_decay();
       broadcast_disconnects = 0;
       next_stat = t + 5000;
@@ -549,7 +585,7 @@ static void subghz_task(void *arg) {
     /* Emit Sub-1 GHz telemetry every 100 ms or immediately on threat */
     if (t - last_emit >= 100 || sample.threat == THREAT_ANALOG_BUG) {
       last_emit = t;
-      out("S,%lu,%lu,%d,%d,%d,%u,%u,%d,%s\n", (unsigned long)t,
+      sc_out("S,%lu,%lu,%d,%d,%d,%u,%u,%d,%s\n", (unsigned long)t,
           (unsigned long)sample.freq_khz, (int)sample.rssi_instant,
           (int)sample.rssi_mean, (int)sample.rssi_peak,
           (unsigned)(sample.variance * 10.0f), (unsigned)sample.duty_percent,
@@ -587,28 +623,28 @@ static void cmd_task(void *arg) {
         s_hop_ms = 0;
         s_channel = (uint8_t)ch;
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-        out("I,%lu,channel,%d\n", (unsigned long)t, ch);
+        sc_out("I,%lu,channel,%d\n", (unsigned long)t, ch);
       }
     } else if (strncmp(line, "hop ", 4) == 0) {
       int ms = atoi(line + 4);
       s_hop_ms = (ms >= 50) ? (uint32_t)ms : 0;
-      out("I,%lu,hop,%lu\n", (unsigned long)t, (unsigned long)s_hop_ms);
+      sc_out("I,%lu,hop,%lu\n", (unsigned long)t, (unsigned long)s_hop_ms);
     } else if (strncmp(line, "bin ", 4) == 0) {
       int ms = atoi(line + 4);
       if (ms >= 20 && ms <= 5000)
         s_bin_ms = (uint32_t)ms;
-      out("I,%lu,bin,%lu\n", (unsigned long)t, (unsigned long)s_bin_ms);
+      sc_out("I,%lu,bin,%lu\n", (unsigned long)t, (unsigned long)s_bin_ms);
     } else if (strncmp(line, "focus ", 6) == 0) {
       unsigned m[6];
       if (strncmp(line + 6, "off", 3) == 0) {
         s_focus_on = false;
-        out("I,%lu,focus,off\n", (unsigned long)t);
+        sc_out("I,%lu,focus,off\n", (unsigned long)t);
       } else if (sscanf(line + 6, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2],
                         &m[3], &m[4], &m[5]) == 6) {
         for (int i = 0; i < 6; ++i)
           s_focus[i] = (uint8_t)m[i];
         s_focus_on = true;
-        out("I,%lu,focus," MACFMT "\n", (unsigned long)t, MACARG(s_focus));
+        sc_out("I,%lu,focus," MACFMT "\n", (unsigned long)t, MACARG(s_focus));
       }
     } else if (strncmp(line, "subghz ", 7) == 0) {
       char *subcmd = line + 7;
@@ -617,121 +653,160 @@ static void cmd_task(void *arg) {
         cc1101_set_frequency(433920000);
         s_subghz_mode = SUBGHZ_MODE_MONITOR;
         cc1101_set_mode(SUBGHZ_MODE_MONITOR);
-        out("I,%lu,subghz,freq=433.92MHz\n", (unsigned long)t);
+        sc_out("I,%lu,subghz,freq=433.92MHz\n", (unsigned long)t);
       } else if (strcmp(subcmd, "868") == 0) {
         cc1101_set_channel(0);
         cc1101_set_frequency(868300000);
         s_subghz_mode = SUBGHZ_MODE_MONITOR;
         cc1101_set_mode(SUBGHZ_MODE_MONITOR);
-        out("I,%lu,subghz,freq=868.30MHz\n", (unsigned long)t);
+        sc_out("I,%lu,subghz,freq=868.30MHz\n", (unsigned long)t);
       } else if (strcmp(subcmd, "315") == 0) {
         cc1101_set_channel(0);
         cc1101_set_frequency(315000000);
         s_subghz_mode = SUBGHZ_MODE_MONITOR;
         cc1101_set_mode(SUBGHZ_MODE_MONITOR);
-        out("I,%lu,subghz,freq=315.00MHz\n", (unsigned long)t);
+        sc_out("I,%lu,subghz,freq=315.00MHz\n", (unsigned long)t);
       } else if (strcmp(subcmd, "sweep") == 0) {
         s_subghz_mode = SUBGHZ_MODE_SWEEP;
         cc1101_set_mode(SUBGHZ_MODE_SWEEP);
-        out("I,%lu,subghz,mode=SWEEP_433MHz\n", (unsigned long)t);
+        sc_out("I,%lu,subghz,mode=SWEEP_433MHz\n", (unsigned long)t);
       } else if (strcmp(subcmd, "off") == 0) {
         s_subghz_mode = SUBGHZ_MODE_OFF;
         cc1101_set_mode(SUBGHZ_MODE_OFF);
-        out("I,%lu,subghz,mode=OFF\n", (unsigned long)t);
+        sc_out("I,%lu,subghz,mode=OFF\n", (unsigned long)t);
       } else if (strcmp(subcmd, "init") == 0) {
         bool ok = cc1101_init();
-        out("I,%lu,subghz_init,%s,ver=0x%02x\n", (unsigned long)t,
+        sc_out("I,%lu,subghz_init,%s,ver=0x%02x\n", (unsigned long)t,
             ok ? "OK" : "FAIL", cc1101_read_version());
       } else {
-        out("I,%lu,subghz_unknown,%s\n", (unsigned long)t, subcmd);
+        sc_out("I,%lu,subghz_unknown,%s\n", (unsigned long)t, subcmd);
       }
     } else if (strncmp(line, "atk ", 4) == 0) {
-    if (strncmp(line + 4, "stop", 4) == 0) {
-      off_stop();
-    } else if (strncmp(line + 4, "beacon ", 7) == 0) {
-      off_beacon((uint16_t)atoi(line + 11));
-    } else if (strncmp(line + 4, "deauth ", 7) == 0) {
+      if (strncmp(line + 4, "stop", 4) == 0) {
+        off_stop();
+      } else if (strncmp(line + 4, "beacon ", 7) == 0) {
+        off_beacon((uint16_t)atoi(line + 11));
+      } else if (strncmp(line + 4, "deauth ", 7) == 0) {
+        unsigned b[6], s2[6];
+        char who[24];
+        int cnt = 3, rs = 0x07;
+        int got = sscanf(line + 11, "%x:%x:%x:%x:%x:%x %23s %d %d", &b[0],
+                         &b[1], &b[2], &b[3], &b[4], &b[5], who, &cnt, &rs);
+        if (got >= 7) {
+          uint8_t bb[6], ss[6];
+          for (int i = 0; i < 6; i++)
+            bb[i] = (uint8_t)b[i];
+          if (strcmp(who, "all") == 0) {
+            off_kick(bb, NULL, (uint16_t)cnt, (uint8_t)rs);
+          } else if (sscanf(who, "%x:%x:%x:%x:%x:%x", &s2[0], &s2[1], &s2[2],
+                            &s2[3], &s2[4], &s2[5]) == 6) {
+            for (int i = 0; i < 6; i++)
+              ss[i] = (uint8_t)s2[i];
+            off_kick(bb, ss, (uint16_t)cnt, (uint8_t)rs);
+          }
+        } else {
+          sc_out("I,%lu,atk_badargs\n", (unsigned long)t);
+        }
+      }
+    } else if (strncmp(line, "cap ", 4) == 0) {
+      if (strncmp(line + 4, "start", 5) == 0)
+        cap_start();
+      else
+        cap_stop();
+    } else if (strncmp(line, "csi ", 4) == 0) {
+      sc_out("I,%lu,csi_cmd,%s\n", (unsigned long)t,
+             csi_arm(strncmp(line + 4, "on", 2) == 0) == ESP_OK ? "ok"
+                                                                : "fail");
+    } else if (strncmp(line, "ble ", 4) == 0) {
+      if (strncmp(line + 4, "off", 3) == 0) {
+        ble_down();
+        sc_out("I,%lu,ble,off\n", (unsigned long)t);
+      } else {
+        uint16_t r = (uint16_t)atoi(line + 7);
+        ble_flood(r ? r : 4);
+      }
+    } else if (strncmp(line, "subghz rec", 10) == 0) {
+      s_subghz_recorded_syms = subghz_record((uint32_t)atoi(line + 11));
+      sc_out("G,%lu,%lu,%u,rec\n", (unsigned long)t, cc1101_freq_khz(),
+             (unsigned)s_subghz_recorded_syms);
+    } else if (strncmp(line, "subghz play", 11) == 0) {
+      int reps = atoi(line + 12);
+      if (reps <= 0)
+        reps = 3;
+      esp_err_t e = subghz_replay(s_subghz_recorded_syms, (uint8_t)reps);
+      sc_out("G,%lu,%lu,%u,play,%s\n", (unsigned long)t, cc1101_freq_khz(),
+             (unsigned)s_subghz_recorded_syms, e == ESP_OK ? "ok" : "fail");
+    } else if (strncmp(line, "subghz jam ", 11) == 0) {
+      subghz_jam(strncmp(line + 12, "on", 2) == 0);
+    } else if (strncmp(line, "fp probe ", 9) == 0) {
       unsigned b[6], s2[6];
-      char who[24];
-      int cnt = 3, rs = 0x07;
-      int got = sscanf(line + 11, "%x:%x:%x:%x:%x:%x %23s %d %d", &b[0], &b[1],
-                       &b[2], &b[3], &b[4], &b[5], who, &cnt, &rs);
-      if (got >= 7) {
+      if (sscanf(line + 9, "%x:%x:%x:%x:%x:%x %x:%x:%x:%x:%x:%x", &b[0], &b[1],
+                 &b[2], &b[3], &b[4], &b[5], &s2[0], &s2[1], &s2[2], &s2[3],
+                 &s2[4], &s2[5]) == 12) {
         uint8_t bb[6], ss[6];
+        for (int i = 0; i < 6; i++) {
+          bb[i] = (uint8_t)b[i];
+          ss[i] = (uint8_t)s2[i];
+        }
+        fp_probe(bb, ss, s_channel);
+      }
+    } else if (strncmp(line, "karma ", 6) == 0) {
+      karma_on(strncmp(line + 6, "on", 2) == 0);
+      sc_out("I,%lu,karma,%s\n", (unsigned long)t, s_karma ? "on" : "off");
+    } else if (strncmp(line, "hunt ", 5) == 0) {
+      hunt_on(strncmp(line + 5, "on", 2) == 0);
+    } else if (strncmp(line, "csa ", 4) == 0) {
+      unsigned b[6];
+      int ch = 0, cnt = 12;
+      if (sscanf(line + 4, "%x:%x:%x:%x:%x:%x %d %d", &b[0], &b[1], &b[2],
+                 &b[3], &b[4], &b[5], &ch, &cnt) >= 7) {
+        uint8_t bb[6];
         for (int i = 0; i < 6; i++)
           bb[i] = (uint8_t)b[i];
-        if (strcmp(who, "all") == 0) {
-          off_kick(bb, NULL, (uint16_t)cnt, (uint8_t)rs);
-        } else if (sscanf(who, "%x:%x:%x:%x:%x:%x", &s2[0], &s2[1], &s2[2],
-                          &s2[3], &s2[4], &s2[5]) == 6) {
-          for (int i = 0; i < 6; i++)
-            ss[i] = (uint8_t)s2[i];
-          off_kick(bb, ss, (uint16_t)cnt, (uint8_t)rs);
-        }
-      } else {
-        sc_out("I,%lu,atk_badargs\n", (unsigned long)t);
+        csa_herd(bb, (uint8_t)ch, (uint8_t)cnt);
       }
-    }
-  }
-  else if (strncmp(line, "cap ", 4) == 0) {
-    if (strncmp(line + 4, "start", 5) == 0)
-      cap_start();
-    else
-      cap_stop();
-  }
-  else if (strncmp(line, "csi ", 4) == 0) {
-    sc_out("I,%lu,csi_cmd,%s\n", (unsigned long)t,
-           csi_arm(strncmp(line + 4, "on", 2) == 0) == ESP_OK ? "ok" : "fail");
-  }
-  else if (strncmp(line, "ble ", 4) == 0) {
-    if (strncmp(line + 4, "off", 3) == 0) {
-      ble_down();
-      sc_out("I,%lu,ble,off\n", (unsigned long)t);
-    } else {
-      uint16_t r = (uint16_t)atoi(line + 7);
-      ble_flood(r ? r : 4);
-    }
-  }
-  else if (strncmp(line, "subghz rec", 10) == 0) {
-    s_subghz_recorded_syms = subghz_record((uint32_t)atoi(line + 11));
-    sc_out("G,%lu,%lu,%u,rec\n", (unsigned long)t, cc1101_freq_khz(),
-           (unsigned)s_subghz_recorded_syms);
-  }
-  else if (strncmp(line, "subghz play", 11) == 0) {
-    int reps = atoi(line + 12);
-    if (reps <= 0)
-      reps = 3;
-    esp_err_t e = subghz_replay(s_subghz_recorded_syms, (uint8_t)reps);
-    sc_out("G,%lu,%lu,%u,play,%s\n", (unsigned long)t, cc1101_freq_khz(),
-           (unsigned)s_subghz_recorded_syms, e == ESP_OK ? "ok" : "fail");
-  }
-  else if (strncmp(line, "subghz jam ", 11) == 0) {
-    subghz_jam(strncmp(line + 12, "on", 2) == 0);
-  }
-  else if (strncmp(line, "fp probe ", 9) == 0) {
-    unsigned b[6], s2[6];
-    if (sscanf(line + 9, "%x:%x:%x:%x:%x:%x %x:%x:%x:%x:%x:%x", &b[0], &b[1],
-               &b[2], &b[3], &b[4], &b[5], &s2[0], &s2[1], &s2[2], &s2[3],
-               &s2[4], &s2[5]) == 12) {
-      uint8_t bb[6], ss[6];
-      for (int i = 0; i < 6; i++) {
-        bb[i] = (uint8_t)b[i];
-        ss[i] = (uint8_t)s2[i];
+    } else if (strncmp(line, "ftm ", 4) == 0) {
+      unsigned b[6];
+      int ch = 0;
+      if (sscanf(line + 4, "%x:%x:%x:%x:%x:%x %d", &b[0], &b[1], &b[2], &b[3],
+                 &b[4], &b[5], &ch) == 7) {
+        uint8_t bb[6];
+        for (int i = 0; i < 6; i++)
+          bb[i] = (uint8_t)b[i];
+        sc_out("I,%lu,ftm,%s\n", (unsigned long)t,
+               ftm_range(bb, (uint8_t)ch) == ESP_OK ? "started" : "busy");
       }
-      fp_probe(bb, ss);
-    }
-  }
-  else if (strncmp(line, "mark ", 5) == 0) {
-      out("M,%lu,%s\n", (unsigned long)t, line + 5);
+    } else if (strncmp(line, "pmkid ", 6) == 0) {
+      unsigned b[6];
+      if (sscanf(line + 6, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3],
+                 &b[4], &b[5]) == 6) {
+        uint8_t bb[6];
+        for (int i = 0; i < 6; i++)
+          bb[i] = (uint8_t)b[i];
+        sc_out("I,%lu,pmkid,%s\n", (unsigned long)t,
+               pmkid_probe(bb, s_channel) == ESP_OK ? "sent" : "no_ssid");
+      }
+    } else if (strncmp(line, "vitals ", 7) == 0) {
+      vitals_on(strncmp(line + 7, "on", 2) == 0);
+    } else if (strncmp(line, "findmy ", 7) == 0) {
+      if (strncmp(line + 7, "off", 3) == 0)
+        findmy_stop();
+      else
+        findmy_broadcast((uint8_t)atoi(line + 7));
+    } else if (strncmp(line, "seqwatch ", 9) == 0) {
+      if (strncmp(line + 9, "off", 3) == 0)
+        seq_reset();
+    } else if (strncmp(line, "mark ", 5) == 0) {
+      sc_out("M,%lu,%s\n", (unsigned long)t, line + 5);
     } else if (strcmp(line, "stat") == 0) {
-      out("I,%lu,stat,rx=%lu,drops=%lu,ch=%u\n", (unsigned long)t,
+      sc_out("I,%lu,stat,rx=%lu,drops=%lu,ch=%u\n", (unsigned long)t,
           (unsigned long)s_rx_total, (unsigned long)s_drops, s_channel);
     } else if (strcmp(line, "reset") == 0) {
       memset(s_dev, 0, sizeof s_dev);
       s_ap_entry_count = 0;
-      out("I,%lu,reset\n", (unsigned long)t);
+      sc_out("I,%lu,reset\n", (unsigned long)t);
     } else if (line[0]) {
-      out("I,%lu,unknown_cmd,%s\n", (unsigned long)t, line);
+      sc_out("I,%lu,unknown_cmd,%s\n", (unsigned long)t, line);
     }
   }
 }
@@ -796,10 +871,10 @@ void app_main(void) {
   cc1101_engine_init();
   bool cc_ok = cc1101_init();
   if (cc_ok) {
-    out("I,%lu,cc1101,OK,version=0x%02x,freq=433.92MHz\n",
+    sc_out("I,%lu,cc1101,OK,version=0x%02x,freq=433.92MHz\n",
         (unsigned long)now_ms(), cc1101_read_version());
   } else {
-    out("I,%lu,cc1101,NOT_DETECTED,pins=CSN:%d,MOSI:%d,SCK:%d,MISO:%d\n",
+    sc_out("I,%lu,cc1101,NOT_DETECTED,pins=CSN:%d,MOSI:%d,SCK:%d,MISO:%d\n",
         (unsigned long)now_ms(), PIN_CC1101_CSN, PIN_CC1101_MOSI,
         PIN_CC1101_SCK, PIN_CC1101_MISO);
   }
@@ -809,6 +884,9 @@ void app_main(void) {
   if (subghz_begin() != ESP_OK)
     sc_out("I,%lu,rmt,FAIL\n", (unsigned long)now_ms());
 
-  out("I,%lu,boot,spyscan-e2-sniffer,v0.1,transport=usb-serial-jtag\n",
+  ESP_ERROR_CHECK(ftm_begin());
+  csi_vitals_init();
+
+  sc_out("I,%lu,boot,spyscan-e2-sniffer,v0.1,transport=usb-serial-jtag\n",
       (unsigned long)now_ms());
 }

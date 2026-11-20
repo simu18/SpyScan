@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "spyscan_offense.h"
 #include "spyscan_out.h"
+#include "wifi_advanced.h"
 #include <math.h>
 #include <string.h>
 
@@ -26,6 +27,7 @@
 typedef struct {
   uint8_t sta[6];
   uint8_t bssid[6];
+  uint8_t ch;
   uint32_t iv[FP_HIST];
   uint8_t n;
   uint8_t head;
@@ -139,11 +141,12 @@ void fp_note_eapol(const uint8_t *sta, const uint8_t *bssid, uint32_t t) {
 }
 
 /* Active probe: evict and start the clock. */
-void fp_probe(const uint8_t *bssid, const uint8_t *sta) {
+void fp_probe(const uint8_t *bssid, const uint8_t *sta, uint8_t ch) {
   fp_slot_t *s = slot_get(sta, true);
   if (!s)
     return;
   memcpy(s->bssid, bssid, 6);
+  s->ch = ch;
   s->armed = true;
   s->saw_eapol = false;
   s->saw_data = false;
@@ -172,7 +175,10 @@ void fp_tick(uint32_t t) {
       v = "CONFIRMED_STREAM";
     else if (s->saw_data)
       v = "PROBABLE";
-    else
+    else if (s->score >= 60) { /* silent but periodic: try CSA before giving up */
+      csa_herd(s->bssid, (uint8_t)((s->ch % 13) + 1), 10);
+      v = "NO_RESPONSE_CSA";
+    } else
       v = "NO_RESPONSE";
 
     sc_out("F,%lu,%02x:%02x:%02x:%02x:%02x:%02x,%02x:%02x:%02x:%02x:%02x:%02x,%"
