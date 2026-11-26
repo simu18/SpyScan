@@ -67,19 +67,67 @@
 
 #define MAX_DEV 64 /* tracked MACs; LRU replacement when full */
 #define MAX_AP 32
-#define PKT_QUEUE_LEN 2048
+#define PKT_QUEUE_LEN 1024
 
 /* ------------------------------------------------------------------ */
+/* Refcounted string side-table for SSID / WPS vendor strings.        */
+#define STR_TAB_N 32
+#define STR_TAB_NONE 0xFFFF
+typedef struct {
+  char buf[65];
+  uint16_t refs;
+} str_slot_t;
+static str_slot_t s_str_tab[STR_TAB_N];
+static portMUX_TYPE s_str_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint16_t str_tab_alloc(const char *s) {
+  if (!s || !s[0]) return STR_TAB_NONE;
+  uint16_t idx = STR_TAB_NONE;
+  portENTER_CRITICAL(&s_str_mux);
+  for (uint16_t i = 0; i < STR_TAB_N; i++) {
+    if (s_str_tab[i].refs > 0 && strcmp(s_str_tab[i].buf, s) == 0) {
+      s_str_tab[i].refs++;
+      idx = i;
+      break;
+    }
+  }
+  if (idx == STR_TAB_NONE) {
+    for (uint16_t i = 0; i < STR_TAB_N; i++) {
+      if (s_str_tab[i].refs == 0) {
+        strncpy(s_str_tab[i].buf, s, 64);
+        s_str_tab[i].buf[64] = '\0';
+        s_str_tab[i].refs = 1;
+        idx = i;
+        break;
+      }
+    }
+  }
+  portEXIT_CRITICAL(&s_str_mux);
+  return idx;
+}
+
+static const char *str_tab_get(uint16_t idx) {
+  if (idx >= STR_TAB_N) return "";
+  return s_str_tab[idx].buf;
+}
+
+static void str_tab_unref(uint16_t idx) {
+  if (idx >= STR_TAB_N) return;
+  portENTER_CRITICAL(&s_str_mux);
+  if (s_str_tab[idx].refs > 0) s_str_tab[idx].refs--;
+  portEXIT_CRITICAL(&s_str_mux);
+}
+
 /* Compact record passed from the Wi-Fi callback to the aggregator.   */
 typedef struct {
   uint32_t t_ms;
-  uint16_t len;     /* sig_len, includes 4-byte FCS              */
-  uint8_t fc0, fc1; /* frame control bytes                       */
+  uint16_t len;        /* sig_len, includes 4-byte FCS              */
+  uint16_t ssid_idx;   /* index into s_str_tab, or STR_TAB_NONE     */
+  uint16_t vendor_idx; /* index into s_str_tab, or STR_TAB_NONE     */
+  uint8_t fc0, fc1;    /* frame control bytes                       */
   int8_t rssi;
   uint8_t ch;
   uint8_t a1[6], a2[6], a3[6];
-  char ssid[33];   /* only for beacons, else empty              */
-  char vendor[65]; /* for Probe/Assoc WPS vendor info           */
 } pkt_rec_t;
 
 typedef struct {
@@ -220,8 +268,8 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   memcpy(r.a1, h + 4, 6);
   memcpy(r.a2, h + 10, 6);
   memcpy(r.a3, h + 16, 6);
-  r.ssid[0] = 0;
-  r.vendor[0] = 0;
+  r.ssid_idx = STR_TAB_NONE;
+  r.vendor_idx = STR_TAB_NONE;
 
   if (type == WIFI_PKT_MGMT && h[0] == 0x80) {
     seq_check(h + 16, ((uint16_t)h[22] | ((uint16_t)h[23] << 8)) >> 4,
@@ -237,18 +285,24 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     uint8_t sl = h[37];
     if (sl > 32)
       sl = 32;
+    char tmp_ssid[33];
     if (38 + sl <= len) {
-      memcpy(r.ssid, h + 38, sl);
-      r.ssid[sl] = 0;
+      memcpy(tmp_ssid, h + 38, sl);
+      tmp_ssid[sl] = 0;
+      for (int i = 0; i < sl; ++i)
+        if (!isprint((unsigned char)tmp_ssid[i]) || tmp_ssid[i] == ',')
+          tmp_ssid[i] = '_';
+      r.ssid_idx = str_tab_alloc(tmp_ssid);
     }
-    for (int i = 0; i < sl; ++i)
-      if (!isprint((unsigned char)r.ssid[i]) || r.ssid[i] == ',')
-        r.ssid[i] = '_';
   } else if (type == WIFI_PKT_MGMT &&
              (h[0] == 0x40 || h[0] == 0x00 || h[0] == 0x20)) {
     /* Probe Request (0x40), Assoc Request (0x00), Reassoc (0x20) */
     uint16_t offset = (h[0] == 0x40) ? 24 : 28;
-    parse_wps_vendor(h, len, offset, r.vendor, sizeof r.vendor);
+    char tmp_vendor[65];
+    tmp_vendor[0] = 0;
+    parse_wps_vendor(h, len, offset, tmp_vendor, sizeof tmp_vendor);
+    if (tmp_vendor[0])
+      r.vendor_idx = str_tab_alloc(tmp_vendor);
     if (h[0] == 0x40)
       karma_probe(h, len, r.ch, r.t_ms);
     else
@@ -281,8 +335,11 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     }
   }
 
-  if (xQueueSend(s_pkt_q, &r, 0) != pdTRUE)
+  if (xQueueSend(s_pkt_q, &r, 0) != pdTRUE) {
     s_drops++;
+    str_tab_unref(r.ssid_idx);
+    str_tab_unref(r.vendor_idx);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -342,7 +399,7 @@ static void ap_seen(const pkt_rec_t *r) {
     s_ap_entries[idx].last_out_ms = r->t_ms;
     s_ap_entries[idx].last_rssi = r->rssi;
     sc_out("A,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
-        MACARG(r->a2), r->rssi, r->ssid);
+        MACARG(r->a2), r->rssi, str_tab_get(r->ssid_idx));
   }
 }
 
@@ -358,7 +415,7 @@ static void handle(const pkt_rec_t *r) {
       d->rssi_sum += r->rssi;
       d->rssi_n++;
       d->last_seen_ms = r->t_ms;
-    } else if (r->vendor[0]) { /* Probe/Assoc with WPS vendor info */
+    } else if (r->vendor_idx != STR_TAB_NONE) { /* Probe/Assoc with WPS vendor info */
       sta_t *d = dev_get(r->a2, r->t_ms);
       d->role = 'S';
       d->ch = r->ch;
@@ -366,7 +423,7 @@ static void handle(const pkt_rec_t *r) {
       d->rssi_n++;
       d->last_seen_ms = r->t_ms;
       sc_out("V,%lu,%u," MACFMT ",%d,%s\n", (unsigned long)r->t_ms, r->ch,
-          MACARG(r->a2), r->rssi, r->vendor);
+          MACARG(r->a2), r->rssi, str_tab_get(r->vendor_idx));
     }
     return;
   }
@@ -465,14 +522,27 @@ static void agg_task(void *arg) {
         if (is_broadcast_disconnect(r.fc0, r.a1))
           broadcast_disconnects++;
 
+        str_tab_unref(r.ssid_idx);
+        str_tab_unref(r.vendor_idx);
         continue;
       }
 
       handle(&r);
+      str_tab_unref(r.ssid_idx);
+      str_tab_unref(r.vendor_idx);
     }
 
-    if (!drained)
-      xQueueReceive(s_pkt_q, &r, pdMS_TO_TICKS(5));
+    if (!drained && xQueueReceive(s_pkt_q, &r, pdMS_TO_TICKS(5)) == pdTRUE) {
+      if (r.fc0 == 0xc0 || r.fc0 == 0xa0) {
+        off_note_hostile(r.a2);
+        if (is_broadcast_disconnect(r.fc0, r.a1))
+          broadcast_disconnects++;
+      } else {
+        handle(&r);
+      }
+      str_tab_unref(r.ssid_idx);
+      str_tab_unref(r.vendor_idx);
+    }
 
     uint32_t t = now_ms();
 
@@ -875,6 +945,7 @@ void app_main(void) {
 
   s_pkt_q = xQueueCreate(PKT_QUEUE_LEN, sizeof(pkt_rec_t));
   configASSERT(s_pkt_q);
+  sc_out("I,%lu,pkt_rec_t,%u\n", (unsigned long)now_ms(), (unsigned)sizeof(pkt_rec_t));
 
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -912,6 +983,6 @@ void app_main(void) {
   ESP_ERROR_CHECK(ftm_begin());
   csi_vitals_init();
 
-  sc_out("I,%lu,boot,spyscan-e2-sniffer,v0.1,transport=usb-serial-jtag\n",
+  sc_out("I,%lu,boot,spyscan-coproc,v0.1,transport=usb-serial-jtag\n",
       (unsigned long)now_ms());
 }
