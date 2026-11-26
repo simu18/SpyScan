@@ -60,7 +60,7 @@ esp_err_t ir_probe_begin(void) {
         .gpio_num = PIN_IR_RX,
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = RMT_RES_HZ,
-        .mem_block_symbols = 256,
+        .mem_block_symbols = 64,
         .flags.with_dma = false,
     };
 

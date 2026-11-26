@@ -103,7 +103,7 @@ static esp_err_t lcd_init(void)
     esp_lcd_panel_reset(s_panel);
     esp_lcd_panel_init(s_panel);
     esp_lcd_panel_swap_xy(s_panel, false);          /* portrait 240x320 */
-    esp_lcd_panel_mirror(s_panel, false, true);   /* upright portrait: top header, bottom footer */
+    esp_lcd_panel_mirror(s_panel, true, false);     /* upright portrait: top header, bottom footer */
     esp_lcd_panel_disp_on_off(s_panel, true);
 
     s_lcd_done = xSemaphoreCreateCounting(2, 2);
@@ -244,8 +244,8 @@ static void rotate_qvga_rgb565_to_portrait(const uint8_t *src_qvga, uint8_t *dst
     uint16_t *d = (uint16_t *)dst_portrait;
     for (int cy = 0; cy < 240; ++cy) {
         for (int cx = 0; cx < 320; ++cx) {
-            int dx = 239 - cy;
-            int dy = cx;
+            int dx = cy;
+            int dy = 319 - cx;
             d[dy * 240 + dx] = s[cy * 320 + cx];
         }
     }
@@ -255,8 +255,8 @@ static void rotate_qvga_to_portrait_luma(const uint8_t *src_rgb565, uint8_t *dst
 {
     for (int cy = 0; cy < 240; ++cy) {
         for (int cx = 0; cx < 320; ++cx) {
-            int dx = 239 - cy;
-            int dy = cx;
+            int dx = cy;
+            int dy = 319 - cx;
             dst_luma_portrait[dy * 240 + dx] = lum(src_rgb565 + 2 * (cy * 320 + cx));
         }
     }
@@ -720,6 +720,7 @@ void app_main(void)
 
     for (;;) {
         int btn = buttons_poll();
+        clearerr(stdin);
         int input = getchar();
 
         int ui_btn = UI_BTN_NONE;

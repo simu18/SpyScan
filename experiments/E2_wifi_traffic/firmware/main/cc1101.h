@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #ifndef PIN_CC1101_GDO0
-#define PIN_CC1101_GDO0 5 /* TX data in  */
+#define PIN_CC1101_GDO0 9 /* TX data in  */
 #endif
 #ifndef PIN_CC1101_GDO2
 #define PIN_CC1101_GDO2 6 /* RX data out */

@@ -1,0 +1,7 @@
+menu "SpyScan Configuration"
+    config SPYSCAN_PEER
+        bool "Build SpyScan loopback peer mode"
+        default n
+        help
+            Enable loopback peer mode for automated L2 hardware testing.
+endmenu
