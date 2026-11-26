@@ -14,26 +14,50 @@
 extern "C" {
 #endif
 
-/* --- boss-method records --- */
+/* --- boss-method & beast-milestone records --- */
+/* I,<t>,<key>,<value...>                       info / status               */
+/* A,<t>,<ch>,<bssid>,<rssi>,<ssid>             AP discovered               */
+/* B,<t>,<ch>,<mac>,<txB>,<txn>,<rxB>,<rxn>,<rssi>,<role>,<bssid>,<h0..h3>  */
+/* P,<t>,<ch>,<len>                             focused per-packet          */
+/* V,<t>,<ch>,<mac>,<rssi>,<vendor>             WPS IE identity             */
+/* H,<t>,COPROC_ALIVE|BRINGUP_ALIVE             heartbeat 1 Hz              */
+/* L,<t>,<count>,<type>,<rssi>,<dist_cm>        BLE tracker                 */
+/* S,<t>,<freq_khz>,<rssi_i>,<rssi_m>,<rssi_p>,<var10>,<duty>,<threat>,<name> */
+/* M,<t>,<label>                                marker echo                 */
+/* K,<t>,<bssid>,<da>,<n>,<reason>              kick issued                 */
+/* Q,<t>,<state>                                0 idle / 1 deauth / 2 beacon */
+/* E,<t>,<bssid>,<sta>,<msg>,<hex>              EAPOL                       */
+/* C,<t>,<energy>,<base>,<dev>,<motion>         CSI                         */
+/* X,<t>,<kind>,<round>,<result>                BLE                         */
+/* G,<t>,<freq_khz>,<symbols>,<op>              sub-GHz rec/play/jam/decode */
+/* F,<t>,<bssid>,<sta>,<dt_ms>,<verdict>        camera fingerprint          */
+/* W,<t>,<bssid>,<count>                        hostile deauther            */
 /* R,<t>,<bssid>,<rtt>,<dist_cm>,<rssi>,<n>     FTM range report            */
-/* Y,<t>,<ssid>,<seen|answered>                 probe harvested / answered   */
-/* Y,<t>,csa,<ch>,<count>                       CSA herd issued              */
-/* Z,<t>,<bssid>,<ssid>,<src>                   hidden SSID decloaked        */
-/* U,<t>,<bssid>,<sta>,<dev,mod,mfr,ser>        WPS M1 identity              */
-/* J,<t>,WPA*01*...                             hashcat 22000 line           */
-/* N,<t>,<bssid>,<delta>,<SPOOF_SUSPECT>        sequence discontinuity       */
-/* T,<t>,<bpm>,<snr>,<fill>                     CSI vitals                   */
-/* X,<t>,findmy,<n>,<state>                     FindMy beacon                */
-/* D,<t>,<class>,<freq>,<duty>                  IR illuminator fingerprint   */
-/* O,<t>,<dist_cm>,<px>,<fill>                  optical range                */
-/* A2,<t>,<technique>,<source>                  self-detection hit           */
+/* Y,<t>,<ssid>,<seen|answered>                 probe harvested / answered  */
+/* Y,<t>,csa,<ch>,<count>                       CSA herd issued             */
+/* Z,<t>,<bssid>,<ssid>,<src>                   hidden SSID decloaked       */
+/* U,<t>,<bssid>,<sta>,<dev,mod,mfr,ser>        WPS M1 identity             */
+/* J,<t>,WPA*01*...                             hashcat 22000 line          */
+/* N,<t>,<bssid>,<delta>,<SPOOF_SUSPECT>        sequence discontinuity      */
+/* T,<t>,<bpm>,<snr>,<fill>                     CSI vitals                  */
+/* D,<t>,<class>,<freq>,<duty>                  IR illuminator fingerprint  */
+/* O,<t>,<dist_cm>,<px>,<fill>                  optical range               */
+/* A2,<t>,<technique>,<source>                  self-detection hit          */
+/* ST,<t>,<module>,<PASS|FAIL>                  self-test                   */
+/* PG,<t>,<name>,<step>,<state>                 peer state (bringup->host)  */
+/* SE,<t>,<test_id>,<PASS|FAIL>,<detail>        peer assertion              */
 
-/* --- boss-method commands --- */
-/* ftm <bssid> <ch>                 karma on|off
-   csa <bssid> <ch> <count>         hunt on|off
-   pmkid <bssid>                    vitals on|off
-   seqwatch on|off                  findmy <rounds> | findmy off
-   ir probe                         range cal <cm> | range off */
+/* --- coproc & bringup commands --- */
+/* ch <1..13> | hop <ms> | bin <ms> | focus <mac|off> | mark <l> | stat | reset
+   atk deauth <bssid> <sta|all> <n> <reason> | atk beacon <n> | atk stop
+   cap start|stop | csi on|off | vitals on|off
+   ble on <n>|off | ble enum <mac> | findmy <n>|off
+   subghz 315|433|868|sweep|off|init|retry | subghz rec <ms>|play <n>|jam on|off|decode
+   karma on|off | hunt on|off | csa <bssid> <ch> <n>
+   pmkid <bssid> | seqwatch on|off | evil start|stop | sae <bssid> <n>
+   ftm <bssid> <ch> | selftest
+   peer ap|hidden|sta|probe|adv|ftm|scan|stream|assert|reset
+   range cal <cm>|off | ir probe | strobe <hz> <ms> | report dump */
 
 #define SPYSCAN_PROTO_SYNC1 0x53 /* 'S' */
 #define SPYSCAN_PROTO_SYNC2 0x50 /* 'P' */

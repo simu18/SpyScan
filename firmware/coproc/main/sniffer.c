@@ -33,6 +33,7 @@
 #include "subghz_ops.h"
 #include "wifi_advanced.h"
 #include "seqwatch.h"
+#include "selftest.h"
 #include "selfdetect.h"
 #include "ftm_ranger.h"
 #include "csi_vitals.h"
@@ -794,8 +795,11 @@ static void cmd_task(void *arg) {
       else
         findmy_broadcast((uint8_t)atoi(line + 7));
     } else if (strncmp(line, "seqwatch ", 9) == 0) {
-      if (strncmp(line + 9, "off", 3) == 0)
-        seq_reset();
+      bool on = (strncmp(line + 9, "on", 2) == 0);
+      seq_enable(on);
+      sc_out("I,%lu,seqwatch,%s\n", (unsigned long)t, on ? "on" : "off");
+    } else if (strcmp(line, "selftest") == 0) {
+      selftest_run();
     } else if (strncmp(line, "mark ", 5) == 0) {
       sc_out("M,%lu,%s\n", (unsigned long)t, line + 5);
     } else if (strcmp(line, "stat") == 0) {
