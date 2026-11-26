@@ -176,6 +176,17 @@ bool peer_handle_command(const char *line) {
     if (sscanf(cmd + 12, "%32s %64s", ssid, psk) >= 1) {
       peer_sta_connect(ssid, psk);
     }
+  } else if (strncmp(cmd, "probe ", 6) == 0) {
+    char ssid[33] = {0};
+    int n = 3;
+    if (sscanf(cmd + 6, "%32s %d", ssid, &n) >= 1) {
+      ensure_wifi();
+      wifi_scan_config_t sc = {.ssid = (uint8_t *)ssid, .show_hidden = true};
+      for (int i = 0; i < (n < 1 ? 1 : (n > 5 ? 5 : n)); i++) {
+        esp_wifi_scan_start(&sc, true);
+      }
+      printf("PG,%lu,probe,1,ssid=%s\n", (unsigned long)peer_now_ms(), ssid);
+    }
   } else if (strcmp(cmd, "sta disconnect") == 0) {
     if (s_wifi_up)
       esp_wifi_disconnect();

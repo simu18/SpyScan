@@ -8,7 +8,7 @@ import time
 import xml.etree.ElementTree as ET
 
 import serial
-from assert_lib import AssertionFailure, PortStream, expect_record
+from assert_lib import AssertionFailure, PortStream, expect_record, expect_regex
 
 
 def run_m11(coproc: PortStream, peer: PortStream) -> str:
@@ -49,10 +49,65 @@ def run_m15(coproc: PortStream, peer: PortStream) -> str:
     return "SE,M15,PASS,csa_issued"
 
 
+def run_m13(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer hidden start SpyHiddenTest spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyHiddenTest", timeout=5.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    peer.send("peer sta connect SpyHiddenTest spy12345")
+    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
+    coproc.send("ch 1")
+    coproc.send("hunt on")
+    coproc.send(f"atk deauth {bssid} all 4 0x07")
+    res = expect_record(coproc, "Z", "SpyHiddenTest", timeout=10.0)
+    coproc.send("hunt off")
+    return f"SE,M13,PASS,{res}"
+
+
+def run_m14(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("ch 1")
+    coproc.send("karma on")
+    peer.send("peer probe SpyScanKarmaTest 2")
+    res = expect_record(coproc, "Y", "SpyScanKarmaTest,answered", timeout=8.0)
+    coproc.send("karma off")
+    return f"SE,M14,PASS,{res}"
+
+
+def run_m16(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer ap start SpyScanEAPOL spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanEAPOL", timeout=5.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    coproc.send("cap start")
+    peer.send("peer sta connect SpyScanEAPOL spy12345")
+    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
+    coproc.send(f"atk deauth {bssid} all 4 0x07")
+    res = expect_record(coproc, "E", bssid, timeout=10.0)
+    coproc.send("cap stop")
+    return f"SE,M16,PASS,{res[:48]}"
+
+
+def run_m17(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer ap start SpyScanPMKID spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanPMKID", timeout=5.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    time.sleep(0.5)
+    coproc.send(f"pmkid {bssid}")
+    res = expect_regex(coproc, r"^J,\d+,WPA\*01\*[0-9a-f]{32}\*", timeout=8.0)
+    return f"SE,M17,PASS,{res[:48]}"
+
+
 TESTS = {
     "M11": run_m11,
     "M12": run_m12,
+    "M13": run_m13,
+    "M14": run_m14,
     "M15": run_m15,
+    "M16": run_m16,
+    "M17": run_m17,
 }
 
 
