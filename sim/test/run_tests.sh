@@ -4,7 +4,18 @@ set -e
 cd "$(dirname "$0")"
 cc -O2 -Wall -Wextra -o tu test_ui_fsm.c ../wokwi/ui_fsm.c
 cc -O2 -Wall -Wextra -o tc test_challenge.c ../wokwi/challenge.c ../wokwi/sim_sources.c -lm
+cc -O2 -Wall -Wextra -o tg test_goertzel.c -lm
+cc -O2 -Wall -Wextra -o ts test_seqdelta.c
+cc -O2 -Wall -Wextra -o tp test_pmkid_kde.c
+cc -O2 -Wall -Wextra -o tw test_wps_tlv.c
+cc -O2 -Wall -Wextra -o tcsa test_csa_frame.c
 ./tu
 ./tc 12 5000
 ./tc 8 5000
-rm -f tu tc
+./tg
+./ts
+./tp
+./tw
+./tcsa
+rm -f tu tc tg ts tp tw tcsa
+echo "ALL L1 C TESTS PASSED"

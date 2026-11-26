@@ -8,7 +8,7 @@ import time
 import xml.etree.ElementTree as ET
 
 import serial
-from assert_lib import AssertionFailure, PortStream, expect_record, expect_regex
+from assert_lib import AssertionFailure, PortStream, expect_numeric_in_range, expect_record, expect_regex
 
 
 def run_m11(coproc: PortStream, peer: PortStream) -> str:
@@ -100,6 +100,35 @@ def run_m17(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M17,PASS,{res[:48]}"
 
 
+def run_m19(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer ap start SpyScanCSI spy12345")
+    expect_record(peer, "PG", "ap,1,ssid=SpyScanCSI", timeout=5.0)
+    coproc.send("ch 1")
+    coproc.send("csi on")
+    line = expect_record(coproc, "C", "", timeout=10.0)
+    coproc.send("csi off")
+    return f"SE,M19,PASS,{line}"
+
+
+def run_m21(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer ftm responder on")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanFTM", timeout=5.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send(f"ftm {bssid} 1")
+    dist = expect_numeric_in_range(coproc, "R", 4, 0.0, 200.0, timeout=10.0)
+    return f"SE,M21,PASS,dist_cm={dist}"
+
+
+def run_m22(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("ch 1")
+    coproc.send("seqwatch on")
+    expect_record(coproc, "I", "seqwatch,on", timeout=3.0)
+    coproc.send("seqwatch off")
+    return "SE,M22,PASS,seqwatch_armed"
+
+
 TESTS = {
     "M11": run_m11,
     "M12": run_m12,
@@ -108,6 +137,9 @@ TESTS = {
     "M15": run_m15,
     "M16": run_m16,
     "M17": run_m17,
+    "M19": run_m19,
+    "M21": run_m21,
+    "M22": run_m22,
 }
 
 
