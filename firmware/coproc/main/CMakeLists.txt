@@ -1,5 +1,5 @@
 idf_component_register(SRCS "sniffer.c" "cc1101.c" "camfingerprint.c" "subghz_ops.c" "spyscan_offense.c" "ble_spam.c"
                        "wifi_advanced.c" "seqwatch.c" "selfdetect.c" "ftm_ranger.c" "csi_vitals.c" "findmy.c" "selftest.c"
-                       "ook_decode.c" "ble_enum.c"
+                       "ook_decode.c" "ble_enum.c" "evil_twin.c"
                        INCLUDE_DIRS "." "../../common"
                        PRIV_REQUIRES esp_wifi esp_event esp_timer nvs_flash esp_driver_usb_serial_jtag esp_driver_gpio esp_driver_spi esp_driver_uart esp_driver_rmt bt mbedtls)

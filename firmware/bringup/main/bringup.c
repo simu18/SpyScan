@@ -43,6 +43,7 @@
 #include "ui_manager.h"
 #include "ir_probe.h"
 #include "peer.h"
+#include "optical.h"
 #include "driver/uart.h"
 
 static const char *TAG = "bringup";
@@ -1007,6 +1008,13 @@ void app_main(void)
         bool is_lens = (peak >= 12 && contrast >= 8.0f && snr >= 3.0f && hot >= 1 && hot <= 250);
 
         /* Retro-Spot Area Ranging & Spatial Filter (Section 10) */
+        optical_blob_t oblob;
+        optical_analyse_diff(y_on, W, H, thr, &oblob);
+        if (oblob.blob_found) {
+            is_lens = true;
+            px = oblob.cx;
+            py = oblob.cy;
+        }
         uint32_t spot_px = 0;
         float spot_fill = 0.0f;
         float d_range = osd_compute_retro_range(y_on, (uint8_t)thr, W, H, &spot_px, &spot_fill);

@@ -35,6 +35,7 @@
 #include "seqwatch.h"
 #include "selftest.h"
 #include "ble_enum.h"
+#include "evil_twin.h"
 #include "selfdetect.h"
 #include "ftm_ranger.h"
 #include "csi_vitals.h"
@@ -812,6 +813,12 @@ static void cmd_task(void *arg) {
       bool on = (strncmp(line + 9, "on", 2) == 0);
       seq_enable(on);
       sc_out("I,%lu,seqwatch,%s\n", (unsigned long)t, on ? "on" : "off");
+    } else if (strncmp(line, "evil ", 5) == 0) {
+      if (strncmp(line + 5, "start", 5) == 0) {
+        evil_twin_start(line[10] == ' ' ? line + 11 : "Free_WiFi_Portal");
+      } else {
+        evil_twin_stop();
+      }
     } else if (strcmp(line, "selftest") == 0) {
       selftest_run();
     } else if (strncmp(line, "mark ", 5) == 0) {
