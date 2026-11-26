@@ -42,6 +42,7 @@
 #include "spyscan_proto.h"
 #include "ui_manager.h"
 #include "ir_probe.h"
+#include "peer.h"
 #include "driver/uart.h"
 
 static const char *TAG = "bringup";
@@ -716,12 +717,42 @@ void app_main(void)
     xTaskCreate(coproc_rx_task, "coproc_rx", 3072, NULL, 4, NULL);
 
     cam_auto(false, AEC_PRESETS[aec_idx], 8);
+    peer_init();
     printf("I,%lu,mode,SPYSCAN_UI_READY,screens=8,portrait_240x320\n", (unsigned long)now_ms());
 
     for (;;) {
         int btn = buttons_poll();
         clearerr(stdin);
         int input = getchar();
+
+        /* Non-blocking line buffer for host/peer commands ("peer ...", "ir probe", "range ...") */
+        static char s_cmd_buf[128];
+        static int s_cmd_pos = 0;
+        if (input != EOF) {
+            if (input == '\n' || input == '\r') {
+                if (s_cmd_pos > 1) {
+                    s_cmd_buf[s_cmd_pos] = '\0';
+                    if (peer_handle_command(s_cmd_buf)) {
+                        input = EOF;
+                    } else if (strcmp(s_cmd_buf, "ir probe") == 0) {
+                        ir_probe_run();
+                        input = EOF;
+                    } else if (strncmp(s_cmd_buf, "range cal ", 10) == 0) {
+                        uint32_t px = s_ui.optical.hot_px > 0 ? (uint32_t)s_ui.optical.hot_px : 50;
+                        osd_range_calibrate(px);
+                        printf("I,%lu,range_calibrated,A0=%lu\n", (unsigned long)now_ms(), (unsigned long)px);
+                        input = EOF;
+                    } else if (strcmp(s_cmd_buf, "range off") == 0) {
+                        osd_range_off();
+                        printf("I,%lu,range_off\n", (unsigned long)now_ms());
+                        input = EOF;
+                    }
+                }
+                s_cmd_pos = 0;
+            } else if (s_cmd_pos < (int)sizeof(s_cmd_buf) - 1) {
+                s_cmd_buf[s_cmd_pos++] = (char)input;
+            }
+        }
 
         int ui_btn = UI_BTN_NONE;
         if (btn & 1) ui_btn |= UI_BTN_UP;

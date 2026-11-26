@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""SpyScan L2 hardware loopback runner (coproc + peer)."""
+import argparse
+import json
+import os
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+import serial
+from assert_lib import AssertionFailure, PortStream, expect_record
+
+
+def run_m11(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=3.0)
+    peer.send("peer ap start SpyScanTest spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanTest", timeout=5.0)
+    bssid = ""
+    for tok in ap_line.split(","):
+        if tok.startswith("bssid="):
+            bssid = tok.split("=", 1)[1]
+    peer.send("peer sta connect SpyScanTest spy12345")
+    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
+    peer.send("peer assert M11 WAIT_DISCONNECT 5000")
+    expect_record(peer, "PG", "assert,1,M11=WAIT_DISCONNECT", timeout=3.0)
+    coproc.send("ch 1")
+    coproc.send(f"atk deauth {bssid} all 6 0x07")
+    res = expect_record(peer, "SE", "M11,PASS", timeout=6.0)
+    return res
+
+
+def run_m12(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("ch 6")
+    coproc.send("atk beacon 10")
+    peer.send("peer scan dump")
+    expect_record(peer, "A", "Free Airport WiFi", timeout=10.0)
+    return "SE,M12,PASS,bait_beacons_seen"
+
+
+def run_m15(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    peer.send("peer ap start SpyScanCSA spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanCSA", timeout=5.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    coproc.send(f"csa {bssid} 6 12")
+    expect_record(coproc, "Y", "csa,6,12", timeout=5.0)
+    return "SE,M15,PASS,csa_issued"
+
+
+TESTS = {
+    "M11": run_m11,
+    "M12": run_m12,
+    "M15": run_m15,
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--coproc", required=True)
+    ap.add_argument("--peer", required=True)
+    ap.add_argument("--tests", default="M11,M12,M15")
+    ap.add_argument("--out-dir", default="results")
+    args = ap.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    sc = serial.Serial(args.coproc, 115200, timeout=0.05)
+    sp = serial.Serial(args.peer, 115200, timeout=0.05)
+    coproc = PortStream(sc, "coproc")
+    peer = PortStream(sp, "peer")
+
+    suite = ET.Element("testsuite", name="spyscan_l2")
+    fails = 0
+    for tid in [t.strip() for t in args.tests.split(",") if t.strip()]:
+        fn = TESTS.get(tid)
+        tc = ET.SubElement(suite, "testcase", name=tid)
+        t0 = time.monotonic()
+        if not fn:
+            ET.SubElement(tc, "skipped", message="NOT_IMPLEMENTED")
+            status, detail = "SKIP", "not implemented"
+        else:
+            try:
+                detail = fn(coproc, peer)
+                status = "PASS"
+            except AssertionFailure as e:
+                status = "FAIL"
+                detail = str(e)
+                fails += 1
+                ET.SubElement(tc, "failure", message=detail)
+        tc.set("time", f"{time.monotonic() - t0:.3f}")
+        with open(os.path.join(args.out_dir, f"{tid}.json"), "w") as f:
+            json.dump({"test_id": tid, "status": status, "detail": detail}, f, indent=2)
+        print(f"{tid}: {status} ({detail})")
+
+    ET.ElementTree(suite).write(os.path.join(args.out_dir, "junit.xml"))
+    sc.close()
+    sp.close()
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
