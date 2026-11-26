@@ -9,6 +9,7 @@ cc -O2 -Wall -Wextra -o ts test_seqdelta.c
 cc -O2 -Wall -Wextra -o tp test_pmkid_kde.c
 cc -O2 -Wall -Wextra -o tw test_wps_tlv.c
 cc -O2 -Wall -Wextra -o tcsa test_csa_frame.c
+cc -O2 -Wall -Wextra -I../../firmware/coproc/main -o tev test_ev1527.c ../../firmware/coproc/main/ook_decode.c
 ./tu
 ./tc 12 5000
 ./tc 8 5000
@@ -17,5 +18,6 @@ cc -O2 -Wall -Wextra -o tcsa test_csa_frame.c
 ./tp
 ./tw
 ./tcsa
-rm -f tu tc tg ts tp tw tcsa
+./tev
+rm -f tu tc tg ts tp tw tcsa tev
 echo "ALL L1 C TESTS PASSED"

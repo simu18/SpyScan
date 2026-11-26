@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "spyscan_out.h"
+#include "ook_decode.h"
 #include <string.h>
 
 static const char *TAG __attribute__((unused)) = "subghz";
@@ -158,3 +159,19 @@ esp_err_t subghz_jam(bool on) {
 }
 
 bool subghz_jamming(void) { return s_jamming; }
+
+bool subghz_decode_last(size_t n, uint32_t *out_code) {
+  if (n < 25) return false;
+  if (n > 256) n = 256;
+  uint16_t hi[256], lo[256];
+  for (size_t i = 0; i < n; i++) {
+    hi[i] = s_sym[i].duration0;
+    lo[i] = s_sym[i].duration1;
+  }
+  uint32_t code = 0;
+  if (!ook_decode_ev1527(hi, lo, n, &code)) return false;
+  if (out_code) *out_code = code;
+  sc_out("G,%lu,%lu,0x%06X,decode\n", (unsigned long)now_ms(),
+         cc1101_freq_khz(), (unsigned)code);
+  return true;
+}

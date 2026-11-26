@@ -34,6 +34,7 @@
 #include "wifi_advanced.h"
 #include "seqwatch.h"
 #include "selftest.h"
+#include "ble_enum.h"
 #include "selfdetect.h"
 #include "ftm_ranger.h"
 #include "csi_vitals.h"
@@ -722,9 +723,22 @@ static void cmd_task(void *arg) {
       if (strncmp(line + 4, "off", 3) == 0) {
         ble_down();
         sc_out("I,%lu,ble,off\n", (unsigned long)t);
+      } else if (strncmp(line + 4, "enum ", 5) == 0) {
+        unsigned b[6];
+        if (sscanf(line + 9, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3],
+                   &b[4], &b[5]) == 6) {
+          uint8_t bb[6];
+          for (int i = 0; i < 6; i++) bb[i] = (uint8_t)b[i];
+          ble_enum_start(bb);
+        }
       } else {
         uint16_t r = (uint16_t)atoi(line + 7);
         ble_flood(r ? r : 4);
+      }
+    } else if (strcmp(line, "subghz decode") == 0) {
+      uint32_t code = 0;
+      if (!subghz_decode_last(s_subghz_recorded_syms, &code)) {
+        sc_out("G,%lu,%lu,0,decode_none\n", (unsigned long)t, cc1101_freq_khz());
       }
     } else if (strncmp(line, "subghz rec", 10) == 0) {
       s_subghz_recorded_syms = subghz_record((uint32_t)atoi(line + 11));
