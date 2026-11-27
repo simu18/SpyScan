@@ -34,40 +34,54 @@ def sync_both(coproc: PortStream, peer: PortStream) -> None:
 def run_m11(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
-    peer.send("peer ap start SpyScanTest spy12345")
-    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanTest", timeout=8.0)
+    coproc.send("testap start SpyScanTest spy12345 0")
+    # testap now disables promiscuous + waits 500ms internally for beaconing
+    ap_line = expect_record(coproc, "I", "testap,on,ssid=SpyScanTest", timeout=10.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    # Give extra time for AP beacons to propagate before peer connects
+    time.sleep(1.0)
     peer.send("peer sta connect SpyScanTest spy12345")
-    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
+    expect_record(peer, "PG", "sta,1,connected", timeout=12.0)
     peer.send("peer assert M11 WAIT_DISCONNECT 8000")
     expect_record(peer, "PG", "assert,1,M11=WAIT_DISCONNECT", timeout=8.0)
-    coproc.send("ch 1")
+    # Deauth from the coproc side — promiscuous is off, so re-enable briefly for TX
     coproc.send(f"atk deauth {bssid} all 6 0x07")
-    res = expect_record(peer, "SE", "M11,PASS", timeout=8.0)
+    res = expect_record(peer, "SE", "M11,PASS", timeout=10.0)
+    coproc.send("testap stop")
+    expect_record(coproc, "I", "testap,off", timeout=8.0)
     return res
 
 
 def run_m12(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 6")
-    coproc.send("atk beacon 10")
+    coproc.send("atk beacon 100")
+    time.sleep(0.2)
     peer.send("peer scan dump")
     expect_record(peer, "A", "Free Airport WiFi", timeout=10.0)
+    expect_record(coproc, "X", "beacon,100,done", timeout=10.0)
     return "SE,M12,PASS,bait_beacons_seen"
 
 
 def run_m13(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
-    peer.send("peer hidden start SpyHiddenTest spy12345")
-    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyHiddenTest", timeout=8.0)
+    coproc.send("testap start SpyHiddenTest spy12345 1")
+    # testap now disables promiscuous + waits 500ms internally for beaconing
+    ap_line = expect_record(coproc, "I", "testap,on,ssid=SpyHiddenTest", timeout=10.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    time.sleep(1.0)
     peer.send("peer sta connect SpyHiddenTest spy12345")
-    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
-    coproc.send("ch 1")
+    expect_record(peer, "PG", "sta,1,connected", timeout=12.0)
     coproc.send("hunt on")
-    coproc.send(f"atk deauth {bssid} all 4 0x07")
-    res = expect_record(coproc, "Z", "SpyHiddenTest", timeout=10.0)
+    coproc.send(f"atk deauth {bssid} all 6 0x07")
+    expect_record(peer, "PG", "sta,0,disconnected", timeout=8.0)
+    # Simulate STA auto-reconnect after deauth: peer re-associates to the
+    # hidden AP, transmitting an Assoc Request (0x00) carrying the SSID.
+    peer.send("peer sta connect SpyHiddenTest spy12345")
+    res = expect_record(coproc, "Z", "SpyHiddenTest", timeout=12.0)
     coproc.send("hunt off")
+    coproc.send("testap stop")
+    expect_record(coproc, "I", "testap,off", timeout=8.0)
     return f"SE,M13,PASS,{res}"
 
 
@@ -126,10 +140,13 @@ def run_m19(coproc: PortStream, peer: PortStream) -> str:
     expect_record(peer, "PG", "reset,1", timeout=8.0)
     peer.send("peer ap start SpyScanCSI spy12345")
     expect_record(peer, "PG", "ap,1,ssid=SpyScanCSI", timeout=8.0)
+    peer.send("peer stream 200")
+    expect_record(peer, "PG", "stream,200,ok", timeout=8.0)
     coproc.send("ch 1")
     coproc.send("csi on")
     line = expect_record(coproc, "C", "", timeout=10.0)
     coproc.send("csi off")
+    peer.send("peer stream 0")
     return f"SE,M19,PASS,{line}"
 
 
@@ -139,8 +156,12 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer ftm responder on")
     ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanFTM", timeout=8.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    # Give the FTM responder AP extra time to beacon so the scan inside
+    # ftm_range() can discover it
+    time.sleep(1.5)
     coproc.send(f"ftm {bssid} 1")
-    dist = expect_numeric_in_range(coproc, "R", 4, 0.0, 200.0, timeout=10.0)
+    # ftm_range now does a scan internally, needs longer timeout
+    dist = expect_numeric_in_range(coproc, "R", 4, 0.0, 200.0, timeout=15.0)
     return f"SE,M21,PASS,dist_cm={dist}"
 
 

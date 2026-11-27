@@ -45,6 +45,8 @@
 #include "peer.h"
 #include "optical.h"
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 
 static const char *TAG = "bringup";
 
@@ -239,6 +241,7 @@ static void emit_small(int aec, char led, float thr, int px, int py)
 }
 
 /* -------------------------------------- Camera QVGA (320x240) to Portrait (240x320) */
+#ifndef CONFIG_SPYSCAN_PEER
 /* Rotate 320x240 camera frame into 240x320 display frame (upright in enclosure) */
 static void rotate_qvga_rgb565_to_portrait(const uint8_t *src_qvga, uint8_t *dst_portrait)
 {
@@ -252,6 +255,7 @@ static void rotate_qvga_rgb565_to_portrait(const uint8_t *src_qvga, uint8_t *dst
         }
     }
 }
+#endif
 
 static void rotate_qvga_to_portrait_luma(const uint8_t *src_rgb565, uint8_t *dst_luma_portrait)
 {
@@ -590,6 +594,7 @@ static void leds_blink(void)
     }
 }
 
+#ifndef CONFIG_SPYSCAN_PEER
 static void measure_fps(void)
 {
     if (!s_cam_ok) return;
@@ -601,6 +606,7 @@ static void measure_fps(void)
     }
     printf("I,%lu,camera_fps,%.1f (QVGA RGB565, no display)\n", (unsigned long)now_ms(), n * 1000.0 / (now_ms() - t0));
 }
+#endif
 
 /* ----------------------------------------------------------------- Main */
 void app_main(void)
@@ -647,12 +653,18 @@ void app_main(void)
     esp_err_t ce = cam_init();
     s_cam_ok = (ce == ESP_OK);
     printf("I,%lu,camera_init,%s\n", (unsigned long)now_ms(), s_cam_ok ? "OK" : esp_err_to_name(ce));
+#ifndef CONFIG_SPYSCAN_PEER
     measure_fps();
+#endif
 
     if (!s_cam_ok) {
         printf("W,%lu,camera missing or not seated - booting UI in camera-standby mode\n", (unsigned long)now_ms());
     }
 
+    usb_serial_jtag_driver_config_t usj = {.tx_buffer_size = 4096, .rx_buffer_size = 1024};
+    usb_serial_jtag_driver_install(&usj);
+    usb_serial_jtag_vfs_use_driver();
+    setvbuf(stdin, NULL, _IONBF, 0);
     fcntl(fileno(stdin), F_SETFL, O_NONBLOCK);
 
     uint8_t *diff_img = heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM);
@@ -665,7 +677,8 @@ void app_main(void)
     bool use_off_axis = false;
     uint32_t t_emit = 0;
 
-    /* ---- Phase 1: LIVE preview for 3 s (if camera present) ---- */
+    /* ---- Phase 1: LIVE preview for 3 s (if camera present, skipped in peer mode) ---- */
+#ifndef CONFIG_SPYSCAN_PEER
     if (s_cam_ok) {
         cam_auto(true, 0, 0);
         printf("I,%lu,mode,LIVE (3 s preview)\n", (unsigned long)now_ms());
@@ -696,6 +709,7 @@ void app_main(void)
             }
         }
     }
+#endif
 
     /* ---- Phase 2: Multi-Modal Detection Engine & UI Manager ---- */
     ui_manager_init(&s_ui);
@@ -723,37 +737,43 @@ void app_main(void)
 
     for (;;) {
         int btn = buttons_poll();
-        clearerr(stdin);
-        int input = getchar();
-
         /* Non-blocking line buffer for host/peer commands ("peer ...", "ir probe", "range ...") */
         static char s_cmd_buf[128];
         static int s_cmd_pos = 0;
-        if (input != EOF) {
+        int last_single = EOF;
+        int input = EOF;
+        uint8_t rx_ch = 0;
+        while (usb_serial_jtag_read_bytes(&rx_ch, 1, 0) == 1) {
+            input = (int)rx_ch;
             if (input == '\n' || input == '\r') {
                 if (s_cmd_pos > 1) {
                     s_cmd_buf[s_cmd_pos] = '\0';
                     if (peer_handle_command(s_cmd_buf)) {
-                        input = EOF;
+                        last_single = EOF;
                     } else if (strcmp(s_cmd_buf, "ir probe") == 0) {
                         ir_probe_run();
-                        input = EOF;
+                        last_single = EOF;
                     } else if (strncmp(s_cmd_buf, "range cal ", 10) == 0) {
                         uint32_t px = s_ui.optical.hot_px > 0 ? (uint32_t)s_ui.optical.hot_px : 50;
                         osd_range_calibrate(px);
                         printf("I,%lu,range_calibrated,A0=%lu\n", (unsigned long)now_ms(), (unsigned long)px);
-                        input = EOF;
+                        last_single = EOF;
                     } else if (strcmp(s_cmd_buf, "range off") == 0) {
                         osd_range_off();
                         printf("I,%lu,range_off\n", (unsigned long)now_ms());
-                        input = EOF;
+                        last_single = EOF;
                     }
+                    s_cmd_pos = 0;
+                    continue;
                 }
+                last_single = (s_cmd_pos == 1) ? (unsigned char)s_cmd_buf[0] : input;
                 s_cmd_pos = 0;
             } else if (s_cmd_pos < (int)sizeof(s_cmd_buf) - 1) {
                 s_cmd_buf[s_cmd_pos++] = (char)input;
+                last_single = input;
             }
         }
+        input = (s_cmd_pos == 0) ? last_single : EOF;
 
         int ui_btn = UI_BTN_NONE;
         if (btn & 1) ui_btn |= UI_BTN_UP;

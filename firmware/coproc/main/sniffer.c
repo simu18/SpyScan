@@ -55,6 +55,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -840,7 +841,9 @@ static void cmd_task(void *arg) {
       karma_on(strncmp(line + 6, "on", 2) == 0);
       sc_out("I,%lu,karma,%s\n", (unsigned long)t, s_karma ? "on" : "off");
     } else if (strncmp(line, "hunt ", 5) == 0) {
-      hunt_on(strncmp(line + 5, "on", 2) == 0);
+      bool on = (strncmp(line + 5, "on", 2) == 0);
+      if (on) esp_wifi_set_promiscuous(true);
+      hunt_on(on);
     } else if (strncmp(line, "csa ", 4) == 0) {
       unsigned b[6];
       int ch = 0, cnt = 12;
@@ -889,6 +892,42 @@ static void cmd_task(void *arg) {
       } else {
         evil_twin_stop();
       }
+    } else if (strncmp(line, "testap start ", 13) == 0) {
+      char ssid[33] = {0}, psk[65] = {0};
+      int hidden = 0;
+      if (sscanf(line + 13, "%32s %64s %d", ssid, psk, &hidden) >= 2) {
+        s_hop_ms = 0;
+        s_channel = 1;
+        /* Disable promiscuous BEFORE switching to APSTA — promiscuous
+           mode suppresses AP beacon TX on ESP32-S3. */
+        esp_wifi_set_promiscuous(false);
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+        wifi_config_t ap = {0};
+        strncpy((char *)ap.ap.ssid, ssid, sizeof(ap.ap.ssid) - 1);
+        ap.ap.ssid_len = (uint8_t)strlen(ssid);
+        strncpy((char *)ap.ap.password, psk, sizeof(ap.ap.password) - 1);
+        ap.ap.channel = 1;
+        ap.ap.beacon_interval = 100;
+        ap.ap.max_connection = 4;
+        ap.ap.ssid_hidden = hidden ? 1 : 0;
+        ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        ap.ap.pmf_cfg.capable = false;
+        ap.ap.pmf_cfg.required = false;
+        esp_wifi_set_config(WIFI_IF_AP, &ap);
+        esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+        /* Let the AP interface start beaconing before we report ready */
+        vTaskDelay(pdMS_TO_TICKS(500));
+        uint8_t mac[6] = {0};
+        esp_wifi_get_mac(WIFI_IF_AP, mac);
+        sc_out("I,%lu,testap,on,ssid=%s,bssid=%02x:%02x:%02x:%02x:%02x:%02x,hidden=%d\n",
+               (unsigned long)t, ssid, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+               hidden ? 1 : 0);
+      }
+    } else if (strcmp(line, "testap stop") == 0) {
+      esp_wifi_set_mode(WIFI_MODE_STA);
+      esp_wifi_set_promiscuous(true);
+      esp_wifi_set_channel(s_channel, WIFI_SECOND_CHAN_NONE);
+      sc_out("I,%lu,testap,off\n", (unsigned long)t);
     } else if (strcmp(line, "selftest") == 0) {
       selftest_run();
     } else if (strncmp(line, "mark ", 5) == 0) {
@@ -941,7 +980,10 @@ void app_main(void) {
     ESP_ERROR_CHECK(nvs_flash_erase());
     ESP_ERROR_CHECK(nvs_flash_init());
   }
+  ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
+  esp_netif_create_default_wifi_ap();
+  esp_netif_create_default_wifi_sta();
 
   s_pkt_q = xQueueCreate(PKT_QUEUE_LEN, sizeof(pkt_rec_t));
   configASSERT(s_pkt_q);
@@ -952,6 +994,7 @@ void app_main(void) {
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_start());
+  ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
   wifi_promiscuous_filter_t f = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
                                                 WIFI_PROMIS_FILTER_MASK_DATA};

@@ -78,6 +78,7 @@ static void ensure_wifi(void) {
                                              &wifi_event_handler, NULL));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
   ESP_ERROR_CHECK(esp_wifi_start());
+  esp_wifi_set_ps(WIFI_PS_NONE);
   esp_wifi_get_mac(WIFI_IF_AP, s_ap_bssid);
   s_wifi_up = true;
   printf("PG,%lu,wifi,1,bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -92,11 +93,12 @@ static void peer_ap_start(const char *ssid, const char *psk, bool hidden) {
   ap.ap.ssid_len = (uint8_t)strlen((char *)ap.ap.ssid);
   strncpy((char *)ap.ap.password, psk, sizeof(ap.ap.password) - 1);
   ap.ap.channel = 1;
+  ap.ap.beacon_interval = 100;
   ap.ap.max_connection = 4;
   ap.ap.ssid_hidden = hidden ? 1 : 0;
   ap.ap.authmode =
       strlen(psk) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-#ifdef CONFIG_ESP_WIFI_FTM_RESPONDER
+#ifdef CONFIG_ESP_WIFI_FTM_RESPONDER_SUPPORT
   ap.ap.ftm_responder = true;
 #endif
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
@@ -129,7 +131,7 @@ static void peer_scan_dump(void) {
   esp_wifi_scan_get_ap_num(&n);
   if (n > 32)
     n = 32;
-  wifi_ap_record_t recs[32];
+  static wifi_ap_record_t recs[32];
   if (n > 0 && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
     for (uint16_t i = 0; i < n; i++) {
       printf("A,%lu,%u,%02x:%02x:%02x:%02x:%02x:%02x,%d,%s\n",
@@ -140,6 +142,40 @@ static void peer_scan_dump(void) {
     }
   }
   printf("PG,%lu,scan,1,count=%u\n", (unsigned long)peer_now_ms(), n);
+}
+
+static volatile int s_stream_kbps = 0;
+static TaskHandle_t s_stream_task = NULL;
+
+static void peer_stream_task(void *arg) {
+  (void)arg;
+  uint8_t frame[64] = {0};
+  frame[0] = 0x08; /* Data */
+  frame[1] = 0x02; /* FromDS */
+  static const uint8_t da[6] = {0x02, 0x53, 0x50, 0x59, 0x00, 0x01};
+  memcpy(frame + 4, da, 6); /* Unicast DA so 802.11g OFDM rate is used */
+  for (;;) {
+    if (s_stream_kbps > 0 && s_wifi_up) {
+      memcpy(frame + 10, s_ap_bssid, 6);
+      memcpy(frame + 16, s_ap_bssid, 6);
+      esp_wifi_80211_tx(WIFI_IF_AP, frame, sizeof(frame), false);
+      vTaskDelay(pdMS_TO_TICKS(10));
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(50));
+    }
+  }
+}
+
+static void peer_stream_set(int kbps) {
+  if (kbps > 0) {
+    ensure_wifi();
+    esp_wifi_config_80211_tx_rate(WIFI_IF_AP, WIFI_PHY_RATE_6M);
+    if (!s_stream_task) {
+      xTaskCreate(peer_stream_task, "pstream", 2048, NULL, 3, &s_stream_task);
+    }
+  }
+  s_stream_kbps = kbps;
+  printf("PG,%lu,stream,%d,ok\n", (unsigned long)peer_now_ms(), kbps);
 }
 
 void peer_init(void) {
@@ -153,6 +189,7 @@ bool peer_handle_command(const char *line) {
   const char *cmd = line + 5;
 
   if (strcmp(cmd, "reset") == 0) {
+    s_stream_kbps = 0;
     s_wait_disconn = false;
     if (s_wifi_up) {
       esp_wifi_disconnect();
@@ -194,10 +231,17 @@ bool peer_handle_command(const char *line) {
     peer_scan_dump();
   } else if (strncmp(cmd, "ftm responder ", 14) == 0) {
     bool on = (strncmp(cmd + 14, "on", 2) == 0);
-    if (on)
+    if (on) {
       peer_ap_start("SpyScanFTM", "spy12345", false);
+#ifdef CONFIG_ESP_WIFI_FTM_RESPONDER_SUPPORT
+      /* Compensate for near-zero bench distance so raw RTT doesn't underflow */
+      esp_wifi_ftm_resp_set_offset(30);
+#endif
+    }
     printf("PG,%lu,ftm_responder,%d,ok\n", (unsigned long)peer_now_ms(),
            on ? 1 : 0);
+  } else if (strncmp(cmd, "stream ", 7) == 0) {
+    peer_stream_set(atoi(cmd + 7));
   } else if (strncmp(cmd, "assert ", 7) == 0) {
     char tid[16] = {0}, cond[32] = {0};
     unsigned long to_ms = 3000;
