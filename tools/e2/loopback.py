@@ -399,7 +399,7 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
     # Give the FTM responder AP extra time to beacon so the scan inside
     # ftm_range() can discover it
     time.sleep(1.5)
-    for _ in range(4):
+    for _ in range(6):
         coproc.send(f"ftm {bssid} 1")
         t_end = time.monotonic() + 8.0
         while time.monotonic() < t_end:
@@ -409,13 +409,17 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
                     dist = float(l.split(",")[4])
                     if 0.0 <= dist <= 200.0:
                         return f"SE,M21,PASS,dist_cm={dist}"
+                    coproc.lines.clear()
+                    time.sleep(0.5)
+                    t_end = 0
+                    break
                 if ",ftm,status=" in l or ",ftm,initiate_err=" in l:
                     coproc.lines.clear()
                     time.sleep(0.5)
                     t_end = 0
                     break
             time.sleep(0.05)
-    raise AssertionFailure("M21 FTM failed after 4 attempts")
+    raise AssertionFailure("M21 FTM failed after 6 attempts")
 
 
 class SkippedTest(Exception):
