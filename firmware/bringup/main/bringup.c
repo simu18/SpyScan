@@ -710,6 +710,15 @@ void app_main(void)
 
         if (ui_btn != UI_BTN_NONE) {
             ui_manager_handle_button(&s_ui, ui_btn);
+            if (s_ui.panic_stop_pending) {
+                s_ui.panic_stop_pending = false;
+                const char *panic = "atk stop\nsubghz jam off\nfindmy off\ncsi off\nevil stop\n";
+                uart_write_bytes(COPROC_UART, panic, strlen(panic));
+                printf("I,%lu,PANIC_STOP,sent\n", (unsigned long)now_ms());
+            }
+            if (s_ui.screen == UI_SCREEN_REPORT && (ui_btn & UI_BTN_SEL)) {
+                report_export_bundle(&s_ui, now_ms());
+            }
         }
 
         /* Hardware 5V IR Module Interrupt / Polling */

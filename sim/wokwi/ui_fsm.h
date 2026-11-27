@@ -15,13 +15,16 @@ typedef enum {
     ST_OPT_LIVE, ST_OPT_OFFAXIS,
     ST_W_SURVEY, ST_W_CHALLENGE, ST_W_RESULT, ST_W_LOCATE,
     ST_HISTORY, ST_DIAG, ST_LOWBAT,
+    ST_SPLASH, ST_OFFENSIVE, ST_HARVEST, ST_CAPTURE,
+    ST_SUBGHZ, ST_VITALS, ST_HOSTILE_RF, ST_REPORT,
     ST__COUNT
 } ui_state_t;
 
 typedef enum {
     EV_NONE = 0, EV_UP, EV_SEL, EV_BACK,
     EV_INIT_DONE, EV_OFFAXIS_DONE, EV_CHALLENGE_DONE,
-    EV_LOWBAT, EV_BAT_OK
+    EV_LOWBAT, EV_BAT_OK,
+    EV_DOUBLE_BACK, EV_SEL_LONG
 } ui_event_t;
 
 typedef enum {
@@ -30,10 +33,15 @@ typedef enum {
     ACT_START_SURVEY, ACT_STOP_WIRELESS,
     ACT_START_CHALLENGE, ACT_ABORT_CHALLENGE,
     ACT_START_LOCATE, ACT_STOP_LOCATE,
-    ACT_STOP_ALL, ACT_SHOW_ERROR
+    ACT_STOP_ALL, ACT_SHOW_ERROR,
+    ACT_PANIC_STOP, ACT_MODULE_DOWN, ACT_CTX_ALT, ACT_EXPORT_REPORT
 } ui_action_t;
 
-enum { MENU_OPTICAL = 0, MENU_WIRELESS, MENU_HISTORY, MENU_DIAG, MENU_N };
+enum {
+    MENU_OPTICAL = 0, MENU_WIRELESS, MENU_HISTORY, MENU_DIAG,
+    MENU_OFFENSIVE, MENU_HARVEST, MENU_CAPTURE, MENU_SUBGHZ,
+    MENU_VITALS, MENU_HOSTILE_RF, MENU_REPORT, MENU_N
+};
 
 typedef struct {
     ui_state_t st;
@@ -43,6 +51,7 @@ typedef struct {
     uint8_t n_dev;          /* number of devices in the table   */
     bool    cam_ok;
     bool    wifi_ok;
+    bool    subghz_ok;
     bool    overlay_diff;   /* optical view: true = ON-OFF diff, false = raw */
     const char *err;        /* last error message (static string) */
 } ui_t;

@@ -16,14 +16,21 @@ extern "C" {
 #endif
 
 typedef enum {
-    UI_SCREEN_MENU = 0,
-    UI_SCREEN_OPTICAL,          /* Method 1: Cat's Eye Retroreflection */
-    UI_SCREEN_RANGE,            /* Method 1.2: Retro-Spot Optical Ranging */
-    UI_SCREEN_IR_HUNTER,        /* Method 2: Passive NIR Night-Vision */
-    UI_SCREEN_WIFI_RADAR,       /* Method 4: Wi-Fi Proximity Radar */
-    UI_SCREEN_FLASH_STIMULUS,   /* Method 1.1: Flash Provocation Challenge */
-    UI_SCREEN_SUBGHZ,           /* Method 6: Sub-1 GHz RF Bug Hunter */
-    UI_SCREEN_BLE_SNIFFER,      /* Method 5: BLE Covert Bug Hunter */
+    UI_SCREEN_SPLASH = 0,       /* S0: Boot Splash */
+    UI_SCREEN_MENU,             /* S1: Main Menu */
+    UI_SCREEN_OPTICAL,          /* S2: Cat's Eye Retroreflection */
+    UI_SCREEN_RANGE,            /* S3: Retro-Spot Optical Ranging */
+    UI_SCREEN_IR_HUNTER,        /* S4: Passive NIR Night-Vision */
+    UI_SCREEN_WIFI_RADAR,       /* S5: Wi-Fi Proximity Radar */
+    UI_SCREEN_OFFENSIVE,        /* S6: Offensive (Deauth/Beacon/Evil/SAE) */
+    UI_SCREEN_HARVEST,          /* S7: Harvest (PMKID/WPS/Probe) */
+    UI_SCREEN_CAPTURE,          /* S8: Capture (pcapng/22000) */
+    UI_SCREEN_FLASH_STIMULUS,   /* S9: Flash Provocation Challenge */
+    UI_SCREEN_SUBGHZ,           /* S10: Sub-1 GHz RF Bug Hunter */
+    UI_SCREEN_VITALS,           /* S11: CSI Vitals (BPM/SNR) */
+    UI_SCREEN_HOSTILE_RF,       /* S12: Hostile RF Detector */
+    UI_SCREEN_REPORT,           /* S13: Report & EXPORT Bundle */
+    UI_SCREEN_BLE_SNIFFER,      /* BLE Covert Bug Hunter */
     UI_SCREEN_DIAGNOSTICS,      /* System Telemetry & Battery */
     UI_SCREEN_COUNT
 } ui_screen_t;
@@ -81,8 +88,19 @@ typedef struct {
     float       vbat;
     int         bat_pct;
     bool        camera_online;
+    bool        subghz_online;
+    bool        ble_online;
     bool        ir_hw_triggered;
     uint32_t    ir_hw_trigger_time;
+
+    /* Panic stop & 14px auto-dismiss banner (2 s) */
+    uint32_t    last_back_ms;
+    bool        panic_stop_pending;
+    bool        s6_alt_mode;
+    bool        s10_alt_mode;
+    char        banner_text[48];
+    uint16_t    banner_color;
+    uint32_t    banner_until_ms;
     
     /* Subsystems */
     ui_optical_telemetry_t      optical;
@@ -98,6 +116,8 @@ void ui_manager_feed_record(ui_state_t *ui, const char *line);
 void ui_hostile_flag(const char *technique);
 void ui_set_hostile_score(uint32_t score);
 bool ui_get_hostile_status(char *out_technique, uint32_t *out_score);
+void ui_show_banner(ui_state_t *ui, const char *text, uint16_t color);
+bool ui_screen_module_ok(const ui_state_t *ui, ui_screen_t screen);
 
 #ifdef __cplusplus
 }

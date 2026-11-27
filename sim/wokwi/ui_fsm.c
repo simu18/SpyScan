@@ -4,7 +4,9 @@
 
 static const char *NAMES[ST__COUNT] = {
     "BOOT", "MENU", "OPT_LIVE", "OPT_OFFAXIS", "W_SURVEY", "W_CHALLENGE",
-    "W_RESULT", "W_LOCATE", "HISTORY", "DIAG", "LOWBAT"
+    "W_RESULT", "W_LOCATE", "HISTORY", "DIAG", "LOWBAT",
+    "SPLASH", "OFFENSIVE", "HARVEST", "CAPTURE",
+    "SUBGHZ", "VITALS", "HOSTILE_RF", "REPORT"
 };
 
 const char *ui_state_name(ui_state_t s)
@@ -16,7 +18,7 @@ void ui_init(ui_t *u, bool cam_ok, bool wifi_ok)
 {
     u->st = ST_BOOT; u->prev = ST_BOOT;
     u->menu_idx = 0; u->dev_sel = 0; u->n_dev = 0;
-    u->cam_ok = cam_ok; u->wifi_ok = wifi_ok;
+    u->cam_ok = cam_ok; u->wifi_ok = wifi_ok; u->subghz_ok = wifi_ok;
     u->overlay_diff = true; u->err = NULL;
 }
 
@@ -28,15 +30,21 @@ static ui_action_t go(ui_t *u, ui_state_t s, ui_action_t a)
 
 ui_action_t ui_handle(ui_t *u, ui_event_t ev)
 {
-    /* Global: low battery pre-empts every state except BOOT/LOWBAT. */
+    /* Global: low battery and double-BACK panic stop pre-empt every state. */
     if (ev == EV_LOWBAT && u->st != ST_LOWBAT && u->st != ST_BOOT) {
         u->prev = u->st;
         return go(u, ST_LOWBAT, ACT_STOP_ALL);
+    }
+    if (ev == EV_DOUBLE_BACK && u->st != ST_BOOT) {
+        return go(u, ST_MENU, ACT_PANIC_STOP);
     }
 
     switch (u->st) {
     case ST_BOOT:
         if (ev == EV_INIT_DONE) return go(u, ST_MENU, ACT_NONE);
+        break;
+    case ST_SPLASH:
+        if (ev != EV_NONE) return go(u, ST_MENU, ACT_NONE);
         break;
 
     case ST_MENU:
@@ -53,15 +61,36 @@ ui_action_t ui_handle(ui_t *u, ui_event_t ev)
                 return go(u, ST_W_SURVEY, ACT_START_SURVEY);
             case MENU_HISTORY: return go(u, ST_HISTORY, ACT_NONE);
             case MENU_DIAG:    return go(u, ST_DIAG, ACT_NONE);
+            case MENU_OFFENSIVE:
+                if (!u->wifi_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_OFFENSIVE, ACT_NONE);
+            case MENU_HARVEST:
+                if (!u->wifi_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_HARVEST, ACT_NONE);
+            case MENU_CAPTURE:
+                if (!u->wifi_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_CAPTURE, ACT_NONE);
+            case MENU_SUBGHZ:
+                if (!u->subghz_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_SUBGHZ, ACT_NONE);
+            case MENU_VITALS:
+                if (!u->wifi_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_VITALS, ACT_NONE);
+            case MENU_HOSTILE_RF:
+                if (!u->wifi_ok) { u->err = "MODULE DOWN"; return ACT_MODULE_DOWN; }
+                return go(u, ST_HOSTILE_RF, ACT_NONE);
+            case MENU_REPORT:
+                return go(u, ST_REPORT, ACT_NONE);
             default: break;
             }
         }
         break;
 
     case ST_OPT_LIVE:
-        if (ev == EV_UP)   { u->overlay_diff = !u->overlay_diff; }
-        if (ev == EV_SEL)  return go(u, ST_OPT_OFFAXIS, ACT_START_OFFAXIS);
-        if (ev == EV_BACK) return go(u, ST_MENU, ACT_STOP_OPTICAL);
+        if (ev == EV_UP)       { u->overlay_diff = !u->overlay_diff; }
+        if (ev == EV_SEL)      return go(u, ST_OPT_OFFAXIS, ACT_START_OFFAXIS);
+        if (ev == EV_SEL_LONG) return ACT_CTX_ALT;
+        if (ev == EV_BACK)     return go(u, ST_MENU, ACT_STOP_OPTICAL);
         break;
 
     case ST_OPT_OFFAXIS:
@@ -91,6 +120,19 @@ ui_action_t ui_handle(ui_t *u, ui_event_t ev)
 
     case ST_HISTORY:
     case ST_DIAG:
+    case ST_HARVEST:
+    case ST_CAPTURE:
+    case ST_VITALS:
+    case ST_HOSTILE_RF:
+        if (ev == EV_BACK) return go(u, ST_MENU, ACT_NONE);
+        break;
+    case ST_OFFENSIVE:
+    case ST_SUBGHZ:
+        if (ev == EV_SEL_LONG) return ACT_CTX_ALT;
+        if (ev == EV_BACK) return go(u, ST_MENU, ACT_NONE);
+        break;
+    case ST_REPORT:
+        if (ev == EV_SEL)  return ACT_EXPORT_REPORT;
         if (ev == EV_BACK) return go(u, ST_MENU, ACT_NONE);
         break;
 

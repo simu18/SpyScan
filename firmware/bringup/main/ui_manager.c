@@ -9,16 +9,57 @@
 #include <string.h>
 #include "esp_timer.h"
 
-static const char *s_menu_labels[UI_SCREEN_COUNT - 1] = {
-    "1. OPTICAL RETROREFLECT",
-    "2. OPTICAL RANGING (O)",
-    "3. PASSIVE IR HUNTER",
-    "4. WI-FI PROXIMITY RADAR",
-    "5. FLASH STIMULUS PROOF",
-    "6. SUB-1GHz BUG HUNTER",
-    "7. BLE COVERT SNIFFER",
-    "8. SYSTEM DIAGNOSTICS"
+static const char *s_menu_labels[UI_SCREEN_COUNT - 2] = {
+    "2. OPTICAL RETROREFLECT",
+    "3. OPTICAL RANGING (O)",
+    "4. PASSIVE IR HUNTER",
+    "5. WI-FI PROXIMITY RADAR",
+    "6. OFFENSIVE RF (ATK)",
+    "7. HARVEST (PMKID/WPS)",
+    "8. CAPTURE (PCAP/22K)",
+    "9. FLASH STIMULUS PROOF",
+    "10. SUB-1GHz BUG HUNTER",
+    "11. CSI VITALS (BPM)",
+    "12. HOSTILE RF DETECTOR",
+    "13. REPORT & EXPORT",
+    "14. BLE COVERT SNIFFER",
+    "15. SYSTEM DIAGNOSTICS"
 };
+
+#define OSD_COLOR_BLUE 0x001F
+
+void ui_show_banner(ui_state_t *ui, const char *text, uint16_t color)
+{
+    if (!ui || !text) return;
+    snprintf(ui->banner_text, sizeof(ui->banner_text), "%s", text);
+    ui->banner_color = color;
+    ui->banner_until_ms = (uint32_t)(esp_timer_get_time() / 1000) + 2000;
+}
+
+bool ui_screen_module_ok(const ui_state_t *ui, ui_screen_t screen)
+{
+    if (!ui) return false;
+    switch (screen) {
+        case UI_SCREEN_OPTICAL:
+        case UI_SCREEN_RANGE:
+        case UI_SCREEN_IR_HUNTER:
+            return ui->camera_online;
+        case UI_SCREEN_WIFI_RADAR:
+        case UI_SCREEN_OFFENSIVE:
+        case UI_SCREEN_HARVEST:
+        case UI_SCREEN_CAPTURE:
+        case UI_SCREEN_FLASH_STIMULUS:
+        case UI_SCREEN_VITALS:
+        case UI_SCREEN_HOSTILE_RF:
+            return ui->coproc.coprocessor_online;
+        case UI_SCREEN_SUBGHZ:
+            return ui->coproc.coprocessor_online && ui->subghz_online;
+        case UI_SCREEN_BLE_SNIFFER:
+            return ui->coproc.coprocessor_online && ui->ble_online;
+        default:
+            return true;
+    }
+}
 
 /* Hostile RF Self-Detection Cache */
 static char s_hostile_technique[32] = {0};
@@ -181,6 +222,8 @@ void ui_manager_init(ui_state_t *ui)
     ui->vbat = 3.92f;
     ui->bat_pct = 85;
     ui->camera_online = true;
+    ui->subghz_online = true;
+    ui->ble_online = true;
     
     /* Default optical telemetry */
     ui->optical.aec = 600;
@@ -213,17 +256,61 @@ void ui_manager_init(ui_state_t *ui)
 void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
 {
     if (!ui || !btn_mask) return;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+
+    /* Double-BACK panic stop from any screen */
+    if (btn_mask & UI_BTN_BACK) {
+        if (ui->last_back_ms > 0 && (now_ms - ui->last_back_ms) <= 600) {
+            ui->panic_stop_pending = true;
+            ui->last_back_ms = 0;
+            ui_show_banner(ui, "PANIC STOP: ALL RF OFF", OSD_COLOR_RED);
+            ui->screen = UI_SCREEN_MENU;
+            return;
+        }
+        ui->last_back_ms = now_ms;
+    }
+
+    if (ui->screen == UI_SCREEN_SPLASH) {
+        ui->screen = UI_SCREEN_MENU;
+        return;
+    }
 
     if (ui->screen == UI_SCREEN_MENU) {
+        int n_items = UI_SCREEN_COUNT - 2;
         if (btn_mask & UI_BTN_UP) {
-            ui->menu_cursor = (ui->menu_cursor + 1) % (UI_SCREEN_COUNT - 1);
+            ui->menu_cursor = (ui->menu_cursor + 1) % n_items;
         } else if (btn_mask & UI_BTN_SEL) {
-            ui->screen = (ui_screen_t)(ui->menu_cursor + 1);
+            ui->screen = (ui_screen_t)(ui->menu_cursor + 2);
+            if (!ui_screen_module_ok(ui, ui->screen)) {
+                ui_show_banner(ui, "MODULE DOWN", OSD_COLOR_RED);
+            }
         }
     } else {
         /* In any active tool screen, BACK returns to main menu */
         if (btn_mask & UI_BTN_BACK) {
             ui->screen = UI_SCREEN_MENU;
+            return;
+        }
+
+        /* Module-down state disables actions cleanly */
+        if (!ui_screen_module_ok(ui, ui->screen)) {
+            if (btn_mask & (UI_BTN_SEL | UI_BTN_SEL_LONG)) {
+                ui_show_banner(ui, "MODULE DOWN - DISABLED", OSD_COLOR_RED);
+            }
+            return;
+        }
+
+        /* Long-press SELECT contextual alt on S2, S6, S10 */
+        if (btn_mask & UI_BTN_SEL_LONG) {
+            if (ui->screen == UI_SCREEN_OPTICAL) {
+                ui_show_banner(ui, "S2 ALT: PROBE TRIGGER", OSD_COLOR_ORANGE);
+            } else if (ui->screen == UI_SCREEN_OFFENSIVE) {
+                ui->s6_alt_mode = !ui->s6_alt_mode;
+                ui_show_banner(ui, ui->s6_alt_mode ? "S6 ALT: SAE FLOOD" : "S6 ALT: EVIL TWIN", OSD_COLOR_RED);
+            } else if (ui->screen == UI_SCREEN_SUBGHZ) {
+                ui->s10_alt_mode = !ui->s10_alt_mode;
+                ui_show_banner(ui, ui->s10_alt_mode ? "S10 ALT: JAMMER" : "S10 ALT: INJECT", OSD_COLOR_ORANGE);
+            }
             return;
         }
 
@@ -269,16 +356,32 @@ void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
 
 /* ------------------------------------------------------------- SCREEN RENDERERS */
 
+static void render_splash(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S0. SPYSCAN", ui->vbat, ui->bat_pct, "BOOT", OSD_COLOR_BLUE);
+    osd_printf(fb, 28, 96, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "SPYSCAN V1");
+    osd_printf(fb, 24, 128, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "DUAL-BOARD TSCM INSTRUMENT");
+    osd_printf(fb, 24, 164, ui->camera_online ? OSD_COLOR_GREEN : OSD_COLOR_RED, OSD_TRANSPARENT, 1,
+               "CAM: %s", ui->camera_online ? "READY" : "MODULE DOWN");
+    osd_printf(fb, 24, 182, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1,
+               "RF COPROC: %s", ui->coproc.coprocessor_online ? "ONLINE" : "HUNTING");
+    osd_draw_footer(fb, "ANY", "MENU", "BACK");
+}
+
 static void render_menu(ui_state_t *ui, uint8_t *fb)
 {
     osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "SPYSCAN TSCM", ui->vbat, ui->bat_pct, "STANDBY", OSD_COLOR_GREEN);
+    osd_draw_header(fb, "SPYSCAN TSCM", ui->vbat, ui->bat_pct, "STANDBY", OSD_COLOR_MIDGRAY);
 
-    osd_printf(fb, 10, 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SELECT INSTRUMENT (1-8):");
+    int num_items = UI_SCREEN_COUNT - 2;
+    osd_printf(fb, 10, 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "SELECT (%d/%d):", ui->menu_cursor + 1, num_items);
 
-    int num_items = UI_SCREEN_COUNT - 1;
-    for (int i = 0; i < num_items; ++i) {
-        int y = 38 + i * 32;
+    int page_start = (ui->menu_cursor / 7) * 7;
+    for (int row = 0; row < 7 && (page_start + row) < num_items; ++row) {
+        int i = page_start + row;
+        int y = 38 + row * 32;
         bool is_sel = (i == ui->menu_cursor);
 
         if (is_sel) {
@@ -292,7 +395,7 @@ static void render_menu(ui_state_t *ui, uint8_t *fb)
         }
     }
 
-    osd_draw_footer(fb, "NEXT", "SELECT", "HOME");
+    osd_draw_footer(fb, "NEXT", "SELECT", "2xPANIC");
 }
 
 static void render_optical(ui_state_t *ui, uint8_t *fb)
@@ -653,11 +756,97 @@ static void render_diagnostics(ui_state_t *ui, uint8_t *fb)
     osd_draw_footer(fb, "CAL", "TEST", "MENU");
 }
 
+static void render_offensive(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S6. OFFENSIVE RF", ui->vbat, ui->bat_pct,
+                    ui->s6_alt_mode ? "SAE" : "EVIL", OSD_COLOR_RED);
+    osd_printf(fb, 14, 40, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "TARGET BSSID:");
+    osd_printf(fb, 14, 56, OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1,
+               "%02X:%02X:%02X:%02X:%02X:%02X CH:%u",
+               ui->boss.cached_bssid[0], ui->boss.cached_bssid[1], ui->boss.cached_bssid[2],
+               ui->boss.cached_bssid[3], ui->boss.cached_bssid[4], ui->boss.cached_bssid[5],
+               ui->boss.cached_ch);
+    osd_printf(fb, 14, 88, OSD_COLOR_RED, OSD_TRANSPARENT, 1,
+               "ALT MODE: %s", ui->s6_alt_mode ? "WPA3 SAE FLOOD" : "EVIL TWIN PORTAL");
+    osd_printf(fb, 14, 112, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "LONG-SEL: SWITCH ALT | 2xBACK: PANIC");
+    osd_draw_footer(fb, "NEXT", "ARM/ALT", "2xPANIC");
+}
+
+static void render_harvest(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S7. HARVEST", ui->vbat, ui->bat_pct, "PASSIVE", OSD_COLOR_BLUE);
+    osd_printf(fb, 14, 44, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "PMKID / EAPOL / WPS M1");
+    osd_printf(fb, 14, 72, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+               "SSID: %s", ui->boss.cached_ssid[0] ? ui->boss.cached_ssid : "(SCANNING)");
+    osd_printf(fb, 14, 96, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "READY FOR 22000 HASHES");
+    osd_draw_footer(fb, "PROBE", "PMKID", "MENU");
+}
+
+static void render_capture(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S8. CAPTURE", ui->vbat, ui->bat_pct, "STREAM", OSD_COLOR_BLUE);
+    osd_printf(fb, 14, 44, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "PCAPNG + HC22000 LOGGER");
+    osd_printf(fb, 14, 72, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "WIFI CH:%u  RSSI:%d dBm", ui->coproc.wifi.ch, ui->coproc.wifi.rssi);
+    osd_printf(fb, 14, 96, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "RING BUFFER ACTIVE");
+    osd_draw_footer(fb, "CH+", "MARK", "MENU");
+}
+
+static void render_vitals(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    bool det = ui->boss.vitals_bpm > 0;
+    osd_draw_header(fb, "S11. CSI VITALS", ui->vbat, ui->bat_pct,
+                    det ? "LOCKED" : "IDLE", det ? OSD_COLOR_GREEN : OSD_COLOR_MIDGRAY);
+    osd_printf(fb, 14, 52, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "THROUGH-WALL RESPIRATION");
+    osd_printf(fb, 14, 84, det ? OSD_COLOR_GREEN : OSD_COLOR_MIDGRAY, OSD_TRANSPARENT, 2,
+               "BPM: %u", ui->boss.vitals_bpm);
+    osd_printf(fb, 14, 120, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+               "GOERTZEL SNR: %d dB", ui->boss.vitals_snr);
+    osd_draw_footer(fb, "CSI", "START", "MENU");
+}
+
+static void render_hostile_rf(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S12. HOSTILE RF", ui->vbat, ui->bat_pct,
+                    ui->boss.hostile_flagged ? "HOSTILE" : "CLEAR",
+                    ui->boss.hostile_flagged ? OSD_COLOR_RED : OSD_COLOR_GREEN);
+    osd_printf(fb, 14, 48, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "SELF-DEFENSE MONITOR");
+    osd_printf(fb, 14, 80, ui->boss.hostile_flagged ? OSD_COLOR_RED : OSD_COLOR_GREEN,
+               OSD_TRANSPARENT, 2, "SCORE: %lu", (unsigned long)ui->boss.hostile_score);
+    osd_printf(fb, 14, 118, OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1,
+               "EVENT: %s", ui->boss.hostile_technique[0] ? ui->boss.hostile_technique : "NONE");
+    osd_draw_footer(fb, "CLR", "SCAN", "MENU");
+}
+
+static void render_report(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "S13. REPORT", ui->vbat, ui->bat_pct, "EXPORT", OSD_COLOR_GREEN);
+    osd_printf(fb, 14, 44, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "SESSION EVIDENCE BUNDLE");
+    osd_printf(fb, 14, 70, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "OPT RANGE: %.1f cm", ui->optical.range_cm);
+    osd_printf(fb, 14, 88, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "IR CLASS : %s", ui->boss.ir_class[0] ? ui->boss.ir_class : "idle");
+    osd_printf(fb, 14, 106, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "HOSTILE  : %lu", (unsigned long)ui->boss.hostile_score);
+    osd_printf(fb, 14, 140, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "SEL: EMIT JSON + EXPORT");
+    osd_draw_footer(fb, "VIEW", "EXPORT", "MENU");
+}
+
 void ui_manager_render(ui_state_t *ui, uint8_t *fb)
 {
     if (!ui || !fb) return;
 
     switch (ui->screen) {
+        case UI_SCREEN_SPLASH:
+            render_splash(ui, fb);
+            break;
         case UI_SCREEN_MENU:
             render_menu(ui, fb);
             break;
@@ -673,11 +862,29 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
         case UI_SCREEN_WIFI_RADAR:
             render_wifi_radar(ui, fb);
             break;
+        case UI_SCREEN_OFFENSIVE:
+            render_offensive(ui, fb);
+            break;
+        case UI_SCREEN_HARVEST:
+            render_harvest(ui, fb);
+            break;
+        case UI_SCREEN_CAPTURE:
+            render_capture(ui, fb);
+            break;
         case UI_SCREEN_FLASH_STIMULUS:
             render_flash_stimulus(ui, fb);
             break;
         case UI_SCREEN_SUBGHZ:
             render_subghz(ui, fb);
+            break;
+        case UI_SCREEN_VITALS:
+            render_vitals(ui, fb);
+            break;
+        case UI_SCREEN_HOSTILE_RF:
+            render_hostile_rf(ui, fb);
+            break;
+        case UI_SCREEN_REPORT:
+            render_report(ui, fb);
             break;
         case UI_SCREEN_BLE_SNIFFER:
             render_ble_sniffer(ui, fb);
@@ -688,5 +895,21 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
         default:
             render_menu(ui, fb);
             break;
+    }
+
+    if (!ui_screen_module_ok(ui, ui->screen)) {
+        osd_fill_rect(fb, 20, 136, OSD_WIDTH - 40, 32, OSD_COLOR_RED);
+        osd_draw_rect(fb, 20, 136, OSD_WIDTH - 40, 32, OSD_COLOR_WHITE);
+        osd_printf(fb, 54, 148, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "MODULE DOWN");
+    }
+
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (ui->banner_until_ms > 0) {
+        if (now_ms < ui->banner_until_ms) {
+            osd_fill_rect(fb, 0, 18, OSD_WIDTH, 14, ui->banner_color);
+            osd_printf(fb, 6, 21, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "%s", ui->banner_text);
+        } else {
+            ui->banner_until_ms = 0;
+        }
     }
 }
