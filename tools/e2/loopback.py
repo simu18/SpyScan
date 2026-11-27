@@ -31,6 +31,49 @@ def sync_both(coproc: PortStream, peer: PortStream) -> None:
     wait_ready(peer, "peer,ready", 8000)
 
 
+def run_m30(coproc: PortStream, peer: PortStream) -> str:
+    line = expect_record(coproc, "S", "CLEAR", timeout=8.0)
+    parts = line.split(",")
+    floor = int(parts[4])
+    if floor > -60 or floor < -120:
+        raise AssertionFailure(f"M30 floor out of range: {floor}")
+    return f"SE,M30,PASS,{line}"
+
+
+def run_m31(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("subghz loopback")
+    res = expect_record(coproc, "SE", "M31,", timeout=8.0)
+    if ",FAIL," in res:
+        raise AssertionFailure(res)
+    return res
+
+
+def run_m32(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("subghz jam on")
+    on_line = expect_record(coproc, "G", "jam_on", timeout=8.0)
+    time.sleep(1.0)
+    expect_record(coproc, "S", "", timeout=8.0)
+    coproc.send("subghz jam off")
+    expect_record(coproc, "G", "jam_off", timeout=8.0)
+    return f"SE,M32,PASS,{on_line}"
+
+
+def run_m33(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("subghz inject_ev1527")
+    expect_record(coproc, "G", ",inject", timeout=8.0)
+    coproc.send("subghz decode")
+    res = expect_record(coproc, "G", "0xA55A0F,decode", timeout=8.0)
+    return f"SE,M33,PASS,{res}"
+
+
+def run_m34(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("compass on")
+    expect_record(coproc, "I", "compass,on", timeout=8.0)
+    res = expect_record(coproc, "S2", "", timeout=8.0)
+    coproc.send("compass off")
+    return f"SE,M34,PASS,{res}"
+
+
 def run_m26(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -299,6 +342,11 @@ TESTS = {
     "M24": run_m24,
     "M25": run_m25,
     "M26": run_m26,
+    "M30": run_m30,
+    "M31": run_m31,
+    "M32": run_m32,
+    "M33": run_m33,
+    "M34": run_m34,
 }
 
 

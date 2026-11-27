@@ -43,29 +43,15 @@ esp_err_t subghz_begin(void) {
   if (s_rmt_up)
     return ESP_OK;
 
-  rmt_rx_channel_config_t rc = {
-      .gpio_num = PIN_CC1101_GDO2,
-      .clk_src = RMT_CLK_SRC_DEFAULT,
-      .resolution_hz = RMT_RES_HZ,
-      .mem_block_symbols = 512,
-      .flags.with_dma = true,
-  };
-  esp_err_t e = rmt_new_rx_channel(&rc, &s_rx);
-  if (e != ESP_OK)
-    return e;
-
-  rmt_rx_event_callbacks_t cbs = {.on_recv_done = on_rx_done};
-  rmt_rx_register_event_callbacks(s_rx, &cbs, NULL);
-  rmt_enable(s_rx);
-
   rmt_tx_channel_config_t tc = {
       .gpio_num = PIN_CC1101_GDO0,
       .clk_src = RMT_CLK_SRC_DEFAULT,
       .resolution_hz = RMT_RES_HZ,
-      .mem_block_symbols = 512,
+      .mem_block_symbols = 64,
       .trans_queue_depth = 4,
+      .flags.with_dma = true,
   };
-  e = rmt_new_tx_channel(&tc, &s_tx);
+  esp_err_t e = rmt_new_tx_channel(&tc, &s_tx);
   if (e != ESP_OK)
     return e;
 
@@ -77,6 +63,21 @@ esp_err_t subghz_begin(void) {
   e = rmt_enable(s_tx);
   if (e != ESP_OK)
     return e;
+
+  rmt_rx_channel_config_t rc = {
+      .gpio_num = PIN_CC1101_GDO2,
+      .clk_src = RMT_CLK_SRC_DEFAULT,
+      .resolution_hz = RMT_RES_HZ,
+      .mem_block_symbols = 64,
+      .flags.with_dma = true,
+  };
+  e = rmt_new_rx_channel(&rc, &s_rx);
+  if (e != ESP_OK)
+    return e;
+
+  rmt_rx_event_callbacks_t cbs = {.on_recv_done = on_rx_done};
+  rmt_rx_register_event_callbacks(s_rx, &cbs, NULL);
+  rmt_enable(s_rx);
 
   s_rmt_up = true;
   return ESP_OK;
@@ -174,4 +175,95 @@ bool subghz_decode_last(size_t n, uint32_t *out_code) {
   sc_out("G,%lu,%lu,0x%06X,decode\n", (unsigned long)now_ms(),
          cc1101_freq_khz(), (unsigned)code);
   return true;
+}
+
+size_t subghz_inject_ev1527(uint32_t code24) {
+  /* Sync pulse: 300 us high, 9300 us low (31*T, T=300us) */
+  s_sym[0] = (rmt_symbol_word_t){.level0 = 1, .duration0 = 300,
+                                 .level1 = 0, .duration1 = 9300};
+  for (int i = 0; i < 24; i++) {
+    bool bit = ((code24 >> (23 - i)) & 1u) != 0;
+    s_sym[1 + i] = (rmt_symbol_word_t){
+        .level0 = 1,
+        .duration0 = bit ? 900 : 300,
+        .level1 = 0,
+        .duration1 = bit ? 300 : 900,
+    };
+  }
+  return 25;
+}
+
+size_t subghz_loopback(void) {
+  if (!s_rmt_up && subghz_begin() != ESP_OK)
+    return 0;
+  static rmt_symbol_word_t tx_sym[25];
+  tx_sym[0] = (rmt_symbol_word_t){.level0 = 1, .duration0 = 300,
+                                  .level1 = 0, .duration1 = 9300};
+  for (int i = 0; i < 24; i++) {
+    bool bit = ((0xA55A0Fu >> (23 - i)) & 1u) != 0;
+    tx_sym[1 + i] = (rmt_symbol_word_t){
+        .level0 = 1,
+        .duration0 = bit ? 900 : 300,
+        .level1 = 0,
+        .duration1 = bit ? 300 : 900,
+    };
+  }
+  rmt_receive_config_t rc = {
+      .signal_range_min_ns = 1000,
+      .signal_range_max_ns = 20000000,
+  };
+  s_nsym = 0;
+  memset(s_sym, 0, sizeof(tx_sym));
+  if (rmt_receive(s_rx, s_sym, sizeof(s_sym), &rc) != ESP_OK)
+    return 0;
+  rmt_transmit_config_t tc = {.loop_count = 0};
+  if (rmt_transmit(s_tx, s_copy, tx_sym, sizeof(tx_sym), &tc) != ESP_OK) {
+    rmt_disable(s_rx);
+    rmt_enable(s_rx);
+    return 0;
+  }
+  rmt_tx_wait_all_done(s_tx, 500);
+  uint32_t t0 = now_ms();
+  while (!s_nsym && now_ms() - t0 < 250)
+    vTaskDelay(1);
+  rmt_disable(s_rx);
+  rmt_enable(s_rx);
+  size_t n = s_nsym;
+  if (n && s_sym[n - 1].duration1 == 0)
+    n--;
+  return (n >= 24) ? n : 0;
+}
+
+static bool s_compass_on = false;
+static float s_compass_ema = 0.0f;
+static int8_t s_compass_prev = 0;
+static bool s_compass_init = false;
+static uint32_t s_compass_last = 0;
+
+void subghz_compass_enable(bool on) {
+  s_compass_on = on;
+  s_compass_init = false;
+  s_compass_ema = 0.0f;
+  sc_out("I,%lu,compass,%s\n", (unsigned long)now_ms(), on ? "on" : "off");
+}
+
+void subghz_compass_feed(int8_t rssi, uint32_t t_ms) {
+  if (!s_compass_on)
+    return;
+  if (!s_compass_init) {
+    s_compass_prev = rssi;
+    s_compass_init = true;
+    return;
+  }
+  float dr = (float)(rssi - s_compass_prev);
+  s_compass_prev = rssi;
+  s_compass_ema = 0.3f * dr + 0.7f * s_compass_ema;
+  if (t_ms - s_compass_last >= 500) {
+    s_compass_last = t_ms;
+    const char *dir = s_compass_ema > 0.3f    ? "^^ WARMER ^^"
+                      : s_compass_ema < -0.3f ? "vv COLDER vv"
+                                              : "STEADY";
+    sc_out("S2,%lu,%d,%.2f,%s\n", (unsigned long)t_ms, (int)rssi, s_compass_ema,
+           dir);
+  }
 }

@@ -668,6 +668,7 @@ static void subghz_task(void *arg) {
           (unsigned)(sample.variance * 10.0f), (unsigned)sample.duty_percent,
           (int)sample.threat, sample.threat_name);
     }
+    subghz_compass_feed(sample.rssi_instant, t);
   }
 }
 
@@ -755,6 +756,33 @@ static void cmd_task(void *arg) {
         bool ok = cc1101_init();
         sc_out("I,%lu,subghz_init,%s,ver=0x%02x\n", (unsigned long)t,
             ok ? "OK" : "FAIL", cc1101_read_version());
+      } else if (strcmp(subcmd, "decode") == 0) {
+        uint32_t code = 0;
+        if (!subghz_decode_last(s_subghz_recorded_syms, &code)) {
+          sc_out("G,%lu,%lu,0,decode_none\n", (unsigned long)t, cc1101_freq_khz());
+        }
+      } else if (strcmp(subcmd, "inject_ev1527") == 0) {
+        s_subghz_recorded_syms = subghz_inject_ev1527(0xA55A0Fu);
+        sc_out("G,%lu,%lu,%u,inject\n", (unsigned long)t, cc1101_freq_khz(),
+               (unsigned)s_subghz_recorded_syms);
+      } else if (strcmp(subcmd, "loopback") == 0) {
+        size_t n_sym = subghz_loopback();
+        s_subghz_recorded_syms = n_sym;
+        sc_out("SE,M31,%s,%s\n", n_sym >= 24 ? "PASS" : "FAIL",
+               n_sym >= 24 ? "symbols_match" : "no_jumper");
+      } else if (strncmp(subcmd, "rec", 3) == 0) {
+        s_subghz_recorded_syms = subghz_record((uint32_t)atoi(subcmd + 4));
+        sc_out("G,%lu,%lu,%u,rec\n", (unsigned long)t, cc1101_freq_khz(),
+               (unsigned)s_subghz_recorded_syms);
+      } else if (strncmp(subcmd, "play", 4) == 0) {
+        int reps = atoi(subcmd + 5);
+        if (reps <= 0)
+          reps = 3;
+        esp_err_t e = subghz_replay(s_subghz_recorded_syms, (uint8_t)reps);
+        sc_out("G,%lu,%lu,%u,play,%s\n", (unsigned long)t, cc1101_freq_khz(),
+               (unsigned)s_subghz_recorded_syms, e == ESP_OK ? "ok" : "fail");
+      } else if (strncmp(subcmd, "jam ", 4) == 0) {
+        subghz_jam(strncmp(subcmd + 4, "on", 2) == 0);
       } else {
         sc_out("I,%lu,subghz_unknown,%s\n", (unsigned long)t, subcmd);
       }
@@ -811,24 +839,8 @@ static void cmd_task(void *arg) {
         uint16_t r = (uint16_t)atoi(line + 7);
         ble_flood(r ? r : 4);
       }
-    } else if (strcmp(line, "subghz decode") == 0) {
-      uint32_t code = 0;
-      if (!subghz_decode_last(s_subghz_recorded_syms, &code)) {
-        sc_out("G,%lu,%lu,0,decode_none\n", (unsigned long)t, cc1101_freq_khz());
-      }
-    } else if (strncmp(line, "subghz rec", 10) == 0) {
-      s_subghz_recorded_syms = subghz_record((uint32_t)atoi(line + 11));
-      sc_out("G,%lu,%lu,%u,rec\n", (unsigned long)t, cc1101_freq_khz(),
-             (unsigned)s_subghz_recorded_syms);
-    } else if (strncmp(line, "subghz play", 11) == 0) {
-      int reps = atoi(line + 12);
-      if (reps <= 0)
-        reps = 3;
-      esp_err_t e = subghz_replay(s_subghz_recorded_syms, (uint8_t)reps);
-      sc_out("G,%lu,%lu,%u,play,%s\n", (unsigned long)t, cc1101_freq_khz(),
-             (unsigned)s_subghz_recorded_syms, e == ESP_OK ? "ok" : "fail");
-    } else if (strncmp(line, "subghz jam ", 11) == 0) {
-      subghz_jam(strncmp(line + 12, "on", 2) == 0);
+    } else if (strncmp(line, "compass ", 8) == 0) {
+      subghz_compass_enable(strncmp(line + 8, "on", 2) == 0);
     } else if (strncmp(line, "fp probe ", 9) == 0) {
       unsigned b[6], s2[6];
       if (sscanf(line + 9, "%x:%x:%x:%x:%x:%x %x:%x:%x:%x:%x:%x", &b[0], &b[1],
