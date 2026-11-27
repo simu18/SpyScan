@@ -153,7 +153,7 @@ def run_m27(coproc: PortStream, peer: PortStream) -> str:
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
     time.sleep(0.6)
-    coproc.send(f"sae {bssid} 12")
+    coproc.send(f"sae {bssid} 25")
     res = expect_record(coproc, "Y", "sae,", timeout=12.0)
     resp_cnt = int([t.split("=", 1)[1] for t in res.split(",") if t.startswith("resp=")][0])
     if resp_cnt < 5:
@@ -413,9 +413,9 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
                     time.sleep(0.5)
                     t_end = 0
                     break
-                if ",ftm,status=" in l or ",ftm,initiate_err=" in l:
+                if ",ftm,status=" in l or ",ftm,initiate_err=" in l or ",ftm,busy" in l:
                     coproc.lines.clear()
-                    time.sleep(0.5)
+                    time.sleep(1.0)
                     t_end = 0
                     break
             time.sleep(0.05)
