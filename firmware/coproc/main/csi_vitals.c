@@ -37,13 +37,13 @@ void vitals_feed(float amp) {
 }
 
 /* Goertzel power at f Hz over the window, fs = 10 Hz. */
-static float goertzel(float f) {
+static float goertzel(float f, float mean) {
   float w = 2.0f * (float)M_PI * f / 10.0f;
   float coeff = 2.0f * cosf(w);
   float s1 = 0, s2 = 0;
   for (uint16_t k = 0; k < s_vit_fill; k++) {
     uint16_t idx = (s_vit_i + VIT_N - s_vit_fill + k) % VIT_N;
-    float s0 = s_vit[idx] + coeff * s1 - s2;
+    float s0 = (s_vit[idx] - mean) + coeff * s1 - s2;
     s2 = s1;
     s1 = s0;
   }
@@ -58,12 +58,10 @@ void vitals_analyse(void) {
   for (uint16_t k = 0; k < VIT_N; k++)
     mean += s_vit[k];
   mean /= VIT_N;
-  for (uint16_t k = 0; k < VIT_N; k++)
-    s_vit[k] -= mean; /* DC block */
 
   float best_p = 0, best_f = 0, total = 0;
   for (float f = 0.10f; f <= 0.70f; f += 0.02f) {
-    float p = goertzel(f);
+    float p = goertzel(f, mean);
     total += p;
     if (p > best_p) {
       best_p = p;

@@ -880,7 +880,10 @@ static void cmd_task(void *arg) {
                pmkid_probe(bb, s_channel) == ESP_OK ? "sent" : "no_ssid");
       }
     } else if (strncmp(line, "vitals ", 7) == 0) {
-      vitals_on(strncmp(line + 7, "on", 2) == 0);
+      bool on = (strncmp(line + 7, "on", 2) == 0);
+      vitals_on(on);
+      csi_arm(on);
+      sc_out("I,%lu,vitals,%s\n", (unsigned long)t, on ? "on" : "off");
     } else if (strncmp(line, "findmy ", 7) == 0) {
       if (strncmp(line + 7, "off", 3) == 0)
         findmy_stop();

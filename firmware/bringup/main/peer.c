@@ -1,5 +1,6 @@
 #include "peer.h"
 #include "sdkconfig.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,6 +146,9 @@ static void peer_scan_dump(void) {
 }
 
 static volatile int s_stream_kbps = 0;
+static volatile float s_mod_hz = 0.0f;
+static volatile int s_mod_depth = 0;
+static uint32_t s_mod_t0 = 0;
 static TaskHandle_t s_stream_task = NULL;
 
 static void peer_stream_task(void *arg) {
@@ -154,13 +158,29 @@ static void peer_stream_task(void *arg) {
   frame[1] = 0x02; /* FromDS */
   static const uint8_t da[6] = {0x02, 0x53, 0x50, 0x59, 0x00, 0x01};
   memcpy(frame + 4, da, 6); /* Unicast DA so 802.11g OFDM rate is used */
+  int8_t last_pwr = 80;
   for (;;) {
     if (s_stream_kbps > 0 && s_wifi_up) {
+      if (s_mod_hz > 0.01f && s_mod_depth > 0) {
+        float dt = (float)(peer_now_ms() - s_mod_t0) / 1000.0f;
+        float s = sinf(2.0f * (float)M_PI * s_mod_hz * dt);
+        int pwr = 44 + (int)(s * 36.0f); /* 8..80 (2..20 dBm) */
+        if (pwr < 8) pwr = 8;
+        if (pwr > 80) pwr = 80;
+        if (pwr != last_pwr) {
+          esp_wifi_set_max_tx_power((int8_t)pwr);
+          last_pwr = (int8_t)pwr;
+        }
+      }
       memcpy(frame + 10, s_ap_bssid, 6);
       memcpy(frame + 16, s_ap_bssid, 6);
       esp_wifi_80211_tx(WIFI_IF_AP, frame, sizeof(frame), false);
       vTaskDelay(pdMS_TO_TICKS(10));
     } else {
+      if (last_pwr != 80 && s_wifi_up) {
+        esp_wifi_set_max_tx_power(80);
+        last_pwr = 80;
+      }
       vTaskDelay(pdMS_TO_TICKS(50));
     }
   }
@@ -242,6 +262,39 @@ bool peer_handle_command(const char *line) {
            on ? 1 : 0);
   } else if (strncmp(cmd, "stream ", 7) == 0) {
     peer_stream_set(atoi(cmd + 7));
+  } else if (strncmp(cmd, "mod ", 4) == 0) {
+    float hz = 0.0f;
+    int depth = 0;
+    if (sscanf(cmd + 4, "%f %d", &hz, &depth) >= 1) {
+      s_mod_hz = hz;
+      s_mod_depth = depth;
+      s_mod_t0 = peer_now_ms();
+      if (hz > 0.01f && depth > 0) {
+        peer_stream_set(200);
+      } else {
+        peer_stream_set(0);
+      }
+      printf("PG,%lu,mod,%.2f,%d,ok\n", (unsigned long)peer_now_ms(), hz, depth);
+    }
+  } else if (strncmp(cmd, "gop ", 4) == 0) {
+    int iv_ms = 1000, n = 10;
+    if (sscanf(cmd + 4, "%d %d", &iv_ms, &n) >= 1) {
+      ensure_wifi();
+      esp_wifi_config_80211_tx_rate(WIFI_IF_AP, WIFI_PHY_RATE_6M);
+      static uint8_t f[1300];
+      memset(f, 0, sizeof(f));
+      f[0] = 0x08;
+      f[1] = 0x01; /* ToDS: a1=BSSID, a2=STA, a3=DA */
+      static const uint8_t sta[6] = {0x02, 0x53, 0x50, 0x59, 0x00, 0x02};
+      memcpy(f + 4, s_ap_bssid, 6);
+      memcpy(f + 10, sta, 6);
+      memcpy(f + 16, s_ap_bssid, 6);
+      for (int i = 0; i < n; i++) {
+        esp_wifi_80211_tx(WIFI_IF_AP, f, sizeof(f), false);
+        if (i + 1 < n) vTaskDelay(pdMS_TO_TICKS(iv_ms));
+      }
+      printf("PG,%lu,gop,%d,%d,ok\n", (unsigned long)peer_now_ms(), iv_ms, n);
+    }
   } else if (strncmp(cmd, "pmkid_m1 ", 9) == 0) {
     unsigned d[6];
     if (sscanf(cmd + 9, "%x:%x:%x:%x:%x:%x", &d[0], &d[1], &d[2], &d[3],
@@ -280,6 +333,56 @@ bool peer_handle_command(const char *line) {
       esp_wifi_80211_tx(WIFI_IF_AP, f, sizeof(f), false);
       printf("PG,%lu,pmkid_m1,1,ok\n", (unsigned long)peer_now_ms());
     }
+  } else if (strcmp(cmd, "wps_m1") == 0) {
+    ensure_wifi();
+    esp_wifi_config_80211_tx_rate(WIFI_IF_AP, WIFI_PHY_RATE_6M);
+    uint8_t f[24 + 8 + 13 + 48] = {0};
+    f[0] = 0x08;
+    f[1] = 0x02;
+    static const uint8_t da[6] = {0x02, 0x53, 0x50, 0x59, 0x00, 0x01};
+    memcpy(f + 4, da, 6);
+    memcpy(f + 10, s_ap_bssid, 6);
+    memcpy(f + 16, s_ap_bssid, 6);
+    static const uint8_t snap[8] = {0xAA, 0xAA, 0x03, 0x00,
+                                    0x00, 0x00, 0x88, 0x8E};
+    memcpy(f + 24, snap, 8);
+    uint8_t *e = f + 32;
+    e[0] = 0x01;
+    e[1] = 0x03;
+    e[5] = 0x00;
+    e[6] = 0x8A; /* ACK bit for wps_m1_identity */
+    uint8_t *p = e + 13;
+    static const char *dev = "SpyScanPeer";
+    size_t dlen = strlen(dev);
+    p[0] = 0x10; p[1] = 0x11; p[2] = 0x00; p[3] = (uint8_t)dlen;
+    memcpy(p + 4, dev, dlen);
+    p += 4 + dlen;
+    uint16_t kd = (uint16_t)(p - (e + 13));
+    e[11] = (uint8_t)(kd >> 8);
+    e[12] = (uint8_t)(kd & 0xFF);
+    esp_wifi_80211_tx(WIFI_IF_AP, f, (uint16_t)(p - f), false);
+    printf("PG,%lu,wps_m1,1,ok\n", (unsigned long)peer_now_ms());
+  } else if (strncmp(cmd, "flood ", 6) == 0) {
+    ensure_wifi();
+    int n = atoi(cmd + 6);
+    if (n < 1) n = 20;
+    if (n > 40) n = 40;
+    uint8_t f[64] = {0};
+    f[0] = 0x80; /* Beacon */
+    memset(f + 4, 0xFF, 6);
+    f[32] = 0x64;
+    f[34] = 0x01;
+    f[36] = 0x00;
+    f[37] = 6;
+    memcpy(f + 38, "SpyFld", 6);
+    for (int i = 0; i < n; i++) {
+      uint8_t mac[6] = {0x02, 0x53, 0x50, 0x59, 0x01, (uint8_t)(i + 1)};
+      memcpy(f + 10, mac, 6);
+      memcpy(f + 16, mac, 6);
+      esp_wifi_80211_tx(WIFI_IF_AP, f, 44, false);
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    printf("PG,%lu,flood,%d,ok\n", (unsigned long)peer_now_ms(), n);
   } else if (strncmp(cmd, "assert ", 7) == 0) {
     char tid[16] = {0}, cond[32] = {0};
     unsigned long to_ms = 3000;

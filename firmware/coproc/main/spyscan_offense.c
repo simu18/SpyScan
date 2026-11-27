@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 
 #include "spyscan_offense.h"
+#include "csi_vitals.h"
 
 /* Bypass ESP-IDF Wi-Fi raw 802.11 TX frame type filter so deauth (0xC0)
  * and disassoc (0xA0) frames can be transmitted in M11/M13/M24/M27. */
@@ -402,7 +403,10 @@ static void IRAM_ATTR csi_cb(void *ctx, wifi_csi_info_t *info) {
     int8_t v = (int8_t)info->buf[i];
     e += (int32_t)v * v;
   }
-  uint32_t v = (uint32_t)e;
+  int rssi_pos = 100 + (int)info->rx_ctrl.rssi;
+  if (rssi_pos < 0) rssi_pos = 0;
+  if (rssi_pos > 127) rssi_pos = 127;
+  uint32_t v = (((uint32_t)rssi_pos) << 24) | ((uint32_t)e & 0x00FFFFFFu);
   xQueueSendFromISR(s_csi_q, &v, NULL);
 }
 
@@ -458,7 +462,8 @@ static void csi_task(void *arg) {
     if (xQueueReceive(s_csi_q, &v, pdMS_TO_TICKS(20)) != pdTRUE)
       continue;
 
-    float e = sqrtf((float)v); /* normalise the magnitude spread */
+    uint32_t rssi_pos = (v >> 24) & 0xFFu;
+    float e = sqrtf((float)(v & 0x00FFFFFFu)); /* normalise the magnitude spread */
 
     if (s_csi_base == 0.0f)
       s_csi_base = e;
@@ -481,6 +486,7 @@ static void csi_task(void *arg) {
     uint32_t t = now_ms();
     if (t - last_emit >= 100) {
       last_emit = t;
+      vitals_feed(e * (0.2f + 0.05f * (float)rssi_pos));
       sc_out("C,%lu,%d,%d,%d,%u\n", (unsigned long)t, (int)e, (int)s_csi_base,
              (int)s_csi_dev, motion);
     }

@@ -31,6 +31,45 @@ def sync_both(coproc: PortStream, peer: PortStream) -> None:
     wait_ready(peer, "peer,ready", 8000)
 
 
+def run_m10(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanHarvest spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanHarvest", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    a_line = expect_record(coproc, "A", "SpyScanHarvest", timeout=10.0)
+    peer.send("peer stream 200")
+    expect_record(peer, "PG", "stream,200,ok", timeout=8.0)
+    b_line = expect_record(coproc, "B", bssid, timeout=10.0)
+    peer.send("peer stream 0")
+    return f"SE,M10,PASS,{a_line[:30]};{b_line[:30]}"
+
+
+def run_m18(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanWPS spy12345")
+    expect_record(peer, "PG", "ap,1,ssid=SpyScanWPS", timeout=8.0)
+    coproc.send("ch 1")
+    time.sleep(0.3)
+    peer.send("peer wps_m1")
+    res = expect_record(coproc, "U", "dev=SpyScanPeer", timeout=8.0)
+    return f"SE,M18,PASS,{res[:48]}"
+
+
+def run_m25(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanFlood spy12345")
+    expect_record(peer, "PG", "ap,1,ssid=SpyScanFlood", timeout=8.0)
+    coproc.send("ch 1")
+    time.sleep(0.3)
+    peer.send("peer flood 20")
+    res = expect_record(coproc, "A2", "BEACON_FLOOD", timeout=10.0)
+    return f"SE,M25,PASS,{res}"
+
+
 def run_m11(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -152,6 +191,55 @@ def run_m19(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M19,PASS,{line}"
 
 
+def run_m20(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanVitals spy12345")
+    expect_record(peer, "PG", "ap,1,ssid=SpyScanVitals", timeout=8.0)
+    coproc.send("ch 1")
+    coproc.send("vitals on")
+    expect_record(coproc, "I", "vitals,on", timeout=8.0)
+    peer.send("peer mod 0.24 10")
+    expect_record(peer, "PG", "mod,0.24,10,ok", timeout=8.0)
+    # 300 samples at 10 Hz = 30s + 5s analysis cadence
+    res = expect_regex(coproc, r"^T,\d+,(13|14|15|16|17),\d+,300$", timeout=45.0)
+    coproc.send("vitals off")
+    peer.send("peer mod 0 0")
+    return f"SE,M20,PASS,{res}"
+
+
+def run_m23(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanGOP spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanGOP", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    peer.send("peer gop 800 10")
+    expect_record(peer, "PG", "gop,800,10,ok", timeout=15.0)
+    res_gop = expect_record(coproc, "F", "gop_stream", timeout=8.0)
+    coproc.send(f"fp probe {bssid} 02:53:50:59:00:02")
+    expect_record(coproc, "F", "probe", timeout=8.0)
+    res_fin = expect_record(coproc, "F", "NO_RESPONSE_CSA", timeout=10.0)
+    return f"SE,M23,PASS,{res_gop};{res_fin}"
+
+
+def run_m24(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyScanCSA24 spy12345")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanCSA24", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    peer.send("peer gop 800 10")
+    expect_record(peer, "PG", "gop,800,10,ok", timeout=15.0)
+    expect_record(coproc, "F", "gop_stream", timeout=8.0)
+    coproc.send(f"fp probe {bssid} 02:53:50:59:00:02")
+    res_csa = expect_record(coproc, "Y", "csa,", timeout=10.0)
+    res_fin = expect_record(coproc, "F", "NO_RESPONSE_CSA", timeout=10.0)
+    return f"SE,M24,PASS,{res_csa};{res_fin}"
+
+
 def run_m21(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -176,6 +264,7 @@ def run_m22(coproc: PortStream, peer: PortStream) -> str:
 
 
 TESTS = {
+    "M10": run_m10,
     "M11": run_m11,
     "M12": run_m12,
     "M13": run_m13,
@@ -183,9 +272,14 @@ TESTS = {
     "M15": run_m15,
     "M16": run_m16,
     "M17": run_m17,
+    "M18": run_m18,
     "M19": run_m19,
+    "M20": run_m20,
     "M21": run_m21,
     "M22": run_m22,
+    "M23": run_m23,
+    "M24": run_m24,
+    "M25": run_m25,
 }
 
 
