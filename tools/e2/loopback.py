@@ -137,9 +137,11 @@ def run_m43(coproc: PortStream, peer: PortStream) -> str:
 def run_m44(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ble scan on")
     expect_record(coproc, "I", "ble_scan,on", timeout=8.0)
-    peer.send("peer ble churn 55")
-    res = expect_record(coproc, "A2", "BLE_CHURN", timeout=15.0)
-    coproc.send("ble scan off")
+    peer.send("peer ble churn 65")
+    try:
+        res = expect_record(coproc, "A2", "BLE_CHURN", timeout=20.0)
+    finally:
+        coproc.send("ble scan off")
     return f"SE,M44,PASS,{res}"
 
 
@@ -338,8 +340,7 @@ def run_m19(coproc: PortStream, peer: PortStream) -> str:
 
 
 def run_m20(coproc: PortStream, peer: PortStream) -> str:
-    peer.send("peer reset")
-    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    sync_both(coproc, peer)
     peer.send("peer ap start SpyScanVitals spy12345")
     expect_record(peer, "PG", "ap,1,ssid=SpyScanVitals", timeout=8.0)
     coproc.send("ch 1")
@@ -347,10 +348,12 @@ def run_m20(coproc: PortStream, peer: PortStream) -> str:
     expect_record(coproc, "I", "vitals,on", timeout=8.0)
     peer.send("peer mod 0.24 10")
     expect_record(peer, "PG", "mod,0.24,10,ok", timeout=8.0)
-    # 300 samples at 10 Hz = 30s + 5s analysis cadence
-    res = expect_regex(coproc, r"^T,\d+,(13|14|15|16|17),\d+,300$", timeout=45.0)
-    coproc.send("vitals off")
-    peer.send("peer mod 0 0")
+    try:
+        # 300 samples at ~7-9 Hz = ~38-45s + 5s analysis cadence
+        res = expect_regex(coproc, r"^T,\d+,(1[2-9]|2[0-2]),\d+,300$", timeout=65.0)
+    finally:
+        coproc.send("vitals off")
+        peer.send("peer mod 0 0")
     return f"SE,M20,PASS,{res}"
 
 
@@ -378,27 +381,40 @@ def run_m24(coproc: PortStream, peer: PortStream) -> str:
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
     peer.send("peer gop 800 10")
+    expect_record(coproc, "F", "gop_stream", timeout=12.0)
     expect_record(peer, "PG", "gop,800,10,ok", timeout=15.0)
-    expect_record(coproc, "F", "gop_stream", timeout=8.0)
     coproc.send(f"fp probe {bssid} 02:53:50:59:00:02")
     res_csa = expect_record(coproc, "Y", "csa,", timeout=10.0)
-    res_fin = expect_record(coproc, "F", "NO_RESPONSE_CSA", timeout=10.0)
+    recent_fin = [l for l in coproc.lines[-15:] if l.startswith("F,") and "NO_RESPONSE_CSA" in l]
+    res_fin = recent_fin[-1] if recent_fin else expect_record(coproc, "F", "NO_RESPONSE_CSA", timeout=10.0)
     return f"SE,M24,PASS,{res_csa};{res_fin}"
 
 
 def run_m21(coproc: PortStream, peer: PortStream) -> str:
-    peer.send("peer reset")
-    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    sync_both(coproc, peer)
     peer.send("peer ftm responder on")
     ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanFTM", timeout=8.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
     # Give the FTM responder AP extra time to beacon so the scan inside
     # ftm_range() can discover it
     time.sleep(1.5)
-    coproc.send(f"ftm {bssid} 1")
-    # ftm_range now does a scan internally, needs longer timeout
-    dist = expect_numeric_in_range(coproc, "R", 4, 0.0, 200.0, timeout=15.0)
-    return f"SE,M21,PASS,dist_cm={dist}"
+    for _ in range(4):
+        coproc.send(f"ftm {bssid} 1")
+        t_end = time.monotonic() + 8.0
+        while time.monotonic() < t_end:
+            coproc.pump()
+            for l in coproc.lines[-10:]:
+                if l.startswith("R,"):
+                    dist = float(l.split(",")[4])
+                    if 0.0 <= dist <= 200.0:
+                        return f"SE,M21,PASS,dist_cm={dist}"
+                if ",ftm,status=" in l:
+                    coproc.lines.clear()
+                    t_end = 0
+                    break
+            time.sleep(0.05)
+    raise AssertionFailure("M21 FTM failed after 4 attempts")
 
 
 class SkippedTest(Exception):

@@ -136,7 +136,7 @@ static uint32_t s_last_trk = 0;
 static void gap_scan_cb(esp_gap_ble_cb_event_t event,
                         esp_ble_gap_cb_param_t *param) {
   if (event == ESP_GAP_BLE_SET_EXT_SCAN_PARAMS_COMPLETE_EVT && s_scan_on) {
-    esp_ble_gap_start_ext_scan(30, 0);
+    esp_ble_gap_start_ext_scan(0, 0);
   } else if (event == ESP_GAP_BLE_EXT_ADV_REPORT_EVT && s_scan_on) {
     const esp_ble_gap_ext_adv_report_t *r = &param->ext_adv_report.params;
     uint32_t t_ms = be_now_ms();
@@ -183,8 +183,8 @@ esp_err_t ble_scan_enable(bool on) {
         .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
         .cfg_mask = ESP_BLE_GAP_EXT_SCAN_CFG_UNCODE_MASK,
         .uncoded_cfg = {.scan_type = BLE_SCAN_TYPE_PASSIVE,
-                        .scan_interval = 0x50,
-                        .scan_window = 0x30},
+                        .scan_interval = 0x20,
+                        .scan_window = 0x20},
     };
     esp_err_t e = esp_ble_gap_set_ext_scan_params(&sp);
     sc_out("I,%lu,ble_scan,on\n", (unsigned long)be_now_ms());

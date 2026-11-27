@@ -536,29 +536,12 @@ bool peer_handle_command(const char *line) {
     int n = atoi(cmd + 10);
     if (n < 15) n = 30;
     static const uint8_t p[7] = {0x02, 0x01, 0x06, 0x03, 0x09, 'S', 'P'};
-    esp_ble_gap_ext_adv_params_t ap = {
-        .type = ESP_BLE_GAP_SET_EXT_ADV_PROP_LEGACY_NONCONN,
-        .interval_min = 0x20,
-        .interval_max = 0x20,
-        .channel_map = ADV_CHNL_ALL,
-        .own_addr_type = BLE_ADDR_TYPE_RANDOM,
-        .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
-        .primary_phy = ESP_BLE_GAP_PHY_1M,
-        .secondary_phy = ESP_BLE_GAP_PHY_1M,
-        .sid = 0,
-    };
-    esp_ble_gap_ext_adv_set_params(0, &ap);
-    esp_ble_gap_config_ext_adv_data_raw(0, sizeof(p), (uint8_t *)p);
-    vTaskDelay(pdMS_TO_TICKS(30));
     for (int i = 0; i < n; i++) {
       uint8_t rmac[6] = {0xC0, 0x53, 0x50, 0x59, (uint8_t)(i >> 8), (uint8_t)(i + 1)};
-      esp_ble_gap_ext_adv_set_rand_addr(0, rmac);
-      vTaskDelay(pdMS_TO_TICKS(15));
-      esp_ble_gap_ext_adv_t ext = {.instance = 0, .duration = 0, .max_events = 0};
-      esp_ble_gap_ext_adv_start(1, &ext);
-      vTaskDelay(pdMS_TO_TICKS(120));
+      peer_ble_ext_adv_send(p, sizeof(p), false, rmac);
+      vTaskDelay(pdMS_TO_TICKS(180));
       esp_ble_gap_ext_adv_stop(1, &(uint8_t){0});
-      vTaskDelay(pdMS_TO_TICKS(25));
+      vTaskDelay(pdMS_TO_TICKS(20));
     }
     printf("PG,%lu,ble_churn,%d,ok\n", (unsigned long)peer_now_ms(), n);
   } else if (strcmp(cmd, "ble off") == 0) {
@@ -575,7 +558,7 @@ bool peer_handle_command(const char *line) {
       s_mod_depth = depth;
       s_mod_t0 = peer_now_ms();
       if (hz > 0.01f && depth > 0) {
-        peer_stream_set(200);
+        peer_stream_set(240);
       } else {
         peer_stream_set(0);
       }
