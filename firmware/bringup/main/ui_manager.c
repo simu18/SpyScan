@@ -851,8 +851,9 @@ static void render_auto_finder(ui_state_t *ui, uint8_t *fb)
     bool ble_hit = (ui->coproc.ble.tag_count > 0 && ui->coproc.ble.distance_cm > 0 && ui->coproc.ble.distance_cm <= 250);
 
     if (opt_hit) score += 45;
-    if (wifi_stream) score += 45;
-    else if (wifi_close) score += 25;
+    if (wifi_stream) score += 55;
+    if (wifi_close) score += 25;
+    if (wifi_stream && wifi_close && ui->coproc.wifi.tx_kbps >= 500) score = 100;
     if (ir_hit) score += 25;
     if (sub_hit) score += 25;
     if (ble_hit) score += 20;

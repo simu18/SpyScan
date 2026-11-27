@@ -67,7 +67,7 @@ bool uart_rx_parse_line(const char *line, ui_state_t *ui, uint32_t now_ms,
             static uint32_t s_last_stream_ms = 0;
             bool streaming_now = (tx_b > 2000);
             if (streaming_now) s_last_stream_ms = now_ms;
-            if (streaming_now || (now_ms - s_last_stream_ms > 3000)) {
+            if (streaming_now || (now_ms - s_last_stream_ms > 5000)) {
                 ui->coproc.wifi.ch = (uint8_t)ch;
                 if (rssi != 0) {
                     int last_rssi = ui->coproc.wifi.rssi;
