@@ -149,7 +149,7 @@ static QueueHandle_t s_pkt_q;
 static sta_t s_dev[MAX_DEV];
 
 static volatile uint32_t s_bin_ms = 100;
-static volatile uint32_t s_hop_ms = 0; /* 0 = channel locked */
+static volatile uint32_t s_hop_ms = 300; /* 0 = channel locked, 300 ms sweep by default */
 static uint8_t s_focus[6]; /* per-packet capture target (Method 1.2) */
 static volatile bool s_focus_on = false;
 static volatile uint8_t s_channel = 1;
@@ -679,23 +679,43 @@ static void subghz_task(void *arg) {
 static void cmd_task(void *arg) {
   static size_t s_subghz_recorded_syms = 0;
   char line[96];
-  int n = 0;
+  char uline[96];
+  int n = 0, un = 0;
   uint8_t c;
   for (;;) {
+    bool got_line = false;
     int input = getchar();
-    if (input == EOF) {
+    if (input != EOF) {
+      c = (uint8_t)input;
+      if (c == '\r') {
+        /* ignore */
+      } else if (c != '\n' && n < (int)sizeof line - 1) {
+        line[n++] = (char)c;
+      } else {
+        line[n] = 0;
+        n = 0;
+        got_line = true;
+      }
+    }
+    if (!got_line) {
+      uint8_t ub = 0;
+      if (uart_read_bytes(COPROC_UART, &ub, 1, 0) == 1) {
+        if (ub == '\r') {
+          /* ignore */
+        } else if (ub != '\n' && un < (int)sizeof uline - 1) {
+          uline[un++] = (char)ub;
+        } else {
+          uline[un] = 0;
+          un = 0;
+          memcpy(line, uline, sizeof(line));
+          got_line = true;
+        }
+      }
+    }
+    if (!got_line) {
       vTaskDelay(1);
       continue;
     }
-    c = (uint8_t)input;
-    if (c == '\r')
-      continue;
-    if (c != '\n' && n < (int)sizeof line - 1) {
-      line[n++] = (char)c;
-      continue;
-    }
-    line[n] = 0;
-    n = 0;
 
     uint32_t t = now_ms();
     if (strncmp(line, "ch ", 3) == 0) {
