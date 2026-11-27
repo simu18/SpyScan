@@ -397,6 +397,27 @@ bool peer_handle_command(const char *line) {
     if (sscanf(cmd + 9, "%32s %64s", ssid, psk) >= 1) {
       peer_ap_start(ssid, psk, false);
     }
+  } else if (strncmp(cmd, "ap wpa3 ", 8) == 0) {
+    char ssid[33] = {0}, psk[65] = {0};
+    if (sscanf(cmd + 8, "%32s %64s", ssid, psk) >= 2) {
+      ensure_wifi();
+      wifi_config_t ap = {0};
+      strncpy((char *)ap.ap.ssid, ssid, sizeof(ap.ap.ssid) - 1);
+      ap.ap.ssid_len = (uint8_t)strlen((char *)ap.ap.ssid);
+      strncpy((char *)ap.ap.password, psk, sizeof(ap.ap.password) - 1);
+      ap.ap.channel = 1;
+      ap.ap.beacon_interval = 100;
+      ap.ap.max_connection = 4;
+      ap.ap.authmode = WIFI_AUTH_WPA3_PSK;
+      ap.ap.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+      ap.ap.pmf_cfg.capable = true;
+      ap.ap.pmf_cfg.required = true;
+      ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+      esp_wifi_get_mac(WIFI_IF_AP, s_ap_bssid);
+      printf("PG,%lu,ap,1,ssid=%s,bssid=%02x:%02x:%02x:%02x:%02x:%02x,wpa3=1\n",
+             (unsigned long)peer_now_ms(), ssid, s_ap_bssid[0], s_ap_bssid[1],
+             s_ap_bssid[2], s_ap_bssid[3], s_ap_bssid[4], s_ap_bssid[5]);
+    }
   } else if (strcmp(cmd, "ap stop") == 0) {
     s_ap_active = false;
     printf("PG,%lu,ap,0,stopped\n", (unsigned long)peer_now_ms());

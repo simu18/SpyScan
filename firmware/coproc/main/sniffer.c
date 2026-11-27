@@ -280,6 +280,9 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   if (type == WIFI_PKT_MGMT && h[0] == 0x50) {
     hunt_frame(h, len, 0x50, now_ms());
   }
+  if (type == WIFI_PKT_MGMT && h[0] == 0xB0 && len >= 30) {
+    sae_note_auth(h + 16, h, len);
+  }
 
   /* Beacon: type 0 (mgmt), subtype 8 -> fc0 == 0x80. SSID IE at offset 36. */
   if (type == WIFI_PKT_MGMT && h[0] == 0x80 && len > 38 && h[36] == 0) {
@@ -894,6 +897,16 @@ static void cmd_task(void *arg) {
           bb[i] = (uint8_t)b[i];
         sc_out("I,%lu,pmkid,%s\n", (unsigned long)t,
                pmkid_probe(bb, s_channel) == ESP_OK ? "sent" : "no_ssid");
+      }
+    } else if (strncmp(line, "sae ", 4) == 0) {
+      unsigned b[6];
+      int cnt = 20;
+      if (sscanf(line + 4, "%x:%x:%x:%x:%x:%x %d", &b[0], &b[1], &b[2], &b[3],
+                 &b[4], &b[5], &cnt) >= 6) {
+        uint8_t bb[6];
+        for (int i = 0; i < 6; i++)
+          bb[i] = (uint8_t)b[i];
+        sae_flood(bb, s_channel, (uint16_t)cnt);
       }
     } else if (strncmp(line, "vitals ", 7) == 0) {
       bool on = (strncmp(line + 7, "on", 2) == 0);

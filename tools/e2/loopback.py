@@ -143,6 +143,22 @@ def run_m44(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M44,PASS,{res}"
 
 
+def run_m27(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap wpa3 SpyScanWPA3 spy12345")
+    ap_line = expect_record(peer, "PG", "ssid=SpyScanWPA3", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    time.sleep(0.6)
+    coproc.send(f"sae {bssid} 12")
+    res = expect_record(coproc, "Y", "sae,", timeout=12.0)
+    resp_cnt = int([t.split("=", 1)[1] for t in res.split(",") if t.startswith("resp=")][0])
+    if resp_cnt < 5:
+        raise AssertionFailure(f"M27 expected >=5 SAE auth responses, got {resp_cnt} ({res})")
+    return f"SE,M27,PASS,{res}"
+
+
 def run_m26(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -411,6 +427,7 @@ TESTS = {
     "M24": run_m24,
     "M25": run_m25,
     "M26": run_m26,
+    "M27": run_m27,
     "M30": run_m30,
     "M31": run_m31,
     "M32": run_m32,

@@ -20,3 +20,6 @@ void pmkid_cache_ssid(const uint8_t *ssid, uint8_t slen);
 
 void wps_m1_identity(const uint8_t *eap, uint16_t len, const uint8_t *bssid,
                      const uint8_t *sta);
+
+void sae_flood(const uint8_t *bssid, uint8_t ch, uint16_t count);
+void sae_note_auth(const uint8_t *bssid, const uint8_t *h, uint16_t len);
