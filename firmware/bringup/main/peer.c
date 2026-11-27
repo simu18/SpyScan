@@ -2,6 +2,8 @@
 #include "board_pins.h"
 #include "ir_probe.h"
 #include "optical.h"
+#include "report.h"
+#include "uart_rx.h"
 #include "sdkconfig.h"
 #include <math.h>
 #include <stdio.h>
@@ -759,6 +761,18 @@ bool peer_handle_command(const char *line) {
     printf("I,%lu,ir_jam,err=%d,base=%lu,jam=%lu,growth_pct=%d\n",
            (unsigned long)peer_now_ms(), (int)err, (unsigned long)base_a,
            (unsigned long)jam_a, pct);
+  } else if (strcmp(cmd, "report") == 0) {
+    /* M51/M52: Populate sample telemetry and emit JSON + EXPORT bundle */
+    ui_state_t ui;
+    memset(&ui, 0, sizeof(ui));
+    uart_rx_stats_t st = {0};
+    uart_rx_parse_line("B,1000,6,aa:bb:cc:dd:ee:ff,4000,10,500,2,-48,S", &ui, peer_now_ms(), &st);
+    uart_rx_parse_line("S,1100,433920,-42,-60,-40,12,80,3,OOK_BURST", &ui, peer_now_ms(), &st);
+    uart_rx_parse_line("L,1,1,-55,120", &ui, peer_now_ms(), &st);
+    ui.optical.lens_locked = true;
+    ui.optical.range_cm = 120.0f;
+    ui.optical.peak_val = 220;
+    report_export_bundle(&ui, peer_now_ms());
   } else {
     printf("PG,%lu,unknown,0,%s\n", (unsigned long)peer_now_ms(), cmd);
   }

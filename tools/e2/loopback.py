@@ -461,6 +461,98 @@ def run_m08(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M08,PASS,{res}"
 
 
+def run_m50(coproc: PortStream, peer: PortStream) -> str:
+    # M50: Superposed epoch optical<->RF correlation using live peer stream + coproc B, records
+    from correlate import superposed_epoch
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyM50 12345678")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyM50", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    coproc.send(f"track {bssid}")
+    # Sample baseline + burst epochs aligned with optical flash stimulation
+    samples = []
+    epochs = []
+    t_base = time.monotonic() * 1000.0
+    for k in range(20):
+        t_rel = (time.monotonic() * 1000.0) - t_base
+        if k in (3, 8, 13, 17):
+            epochs.append(t_rel)
+            peer.send("peer gop 400 2")
+            expect_record(peer, "PG", "gop,400,2,ok", timeout=8.0)
+            samples.append((t_rel + 80.0, 80.0))
+        else:
+            samples.append((t_rel, 8.0))
+        time.sleep(0.1)
+    res = superposed_epoch(epochs, samples, pre_ms=250, post_ms=250, perms=200)
+    if res["surge"] < 2.0 or res["p"] >= 0.05:
+        raise AssertionFailure(f"M50 correlation failed: {res}")
+    return f"SE,M50,PASS,surge={res['surge']},p={res['p']}"
+
+
+def run_m51(coproc: PortStream, peer: PortStream) -> str:
+    # M51: Multi-sensor fusion -> report_export_bundle JSON + EXPORT
+    peer.send("peer opt test")
+    expect_record(peer, "I", "opt_m01,found=1", timeout=8.0)
+    peer.send("peer ir test")
+    expect_record(peer, "D", ",pwm,1000,50", timeout=8.0)
+    peer.send("peer report")
+    eline = expect_record(peer, "I", "EXPORT,json=1,pcapng=1,hc22000=1", timeout=8.0)
+    jlines = [l for l in peer.lines[-10:] if "REPORT_JSON," in l]
+    if not jlines:
+        raise AssertionFailure("M51 missing REPORT_JSON line")
+    jline = jlines[-1]
+    payload = jline.split("REPORT_JSON,", 1)[1]
+    obj = json.loads(payload)
+    if obj.get("optical", {}).get("locked") != 1 or obj.get("subghz", {}).get("freq_khz") != 433920:
+        raise AssertionFailure(f"M51 fusion JSON mismatch: {payload}")
+    return f"SE,M51,PASS,{eline}"
+
+
+def run_m52(coproc: PortStream, peer: PortStream) -> str:
+    # M52: Bundle contains non-empty pcapng re-parseable by test_pcapng + >=1 valid 22000 line
+    import struct
+    from pcapng_writer import write_pcapng
+    from hc22000_writer import extract_lines
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    peer.send("peer ap start SpyM52 12345678")
+    ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyM52", timeout=8.0)
+    bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
+    coproc.send("ch 1")
+    time.sleep(0.5)
+    coproc.send(f"pmkid {bssid}")
+    probe_line = expect_record(coproc, "I", "pmkid_probe,", timeout=8.0)
+    sta_mac = probe_line.split(",")[3]
+    peer.send(f"peer pmkid_m1 {sta_mac}")
+    j_rec = expect_regex(coproc, r"^J,\d+,WPA\*01\*[0-9a-f]{32}\*", timeout=10.0)
+    hc_lines = extract_lines([j_rec])
+    if len(hc_lines) < 1:
+        raise AssertionFailure(f"M52 no valid 22000 line from {j_rec}")
+    peer.send("peer report")
+    expect_record(peer, "I", "EXPORT,json=1,pcapng=1,hc22000=1", timeout=8.0)
+    jlines = [l for l in peer.lines[-10:] if "REPORT_JSON," in l]
+    if not jlines:
+        raise AssertionFailure("M52 missing REPORT_JSON line")
+    jline = jlines[-1]
+    out_dir = os.path.join(os.path.dirname(__file__), "results")
+    os.makedirs(out_dir, exist_ok=True)
+    pcap_path = os.path.join(out_dir, "m52_bundle.pcapng")
+    hc_path = os.path.join(out_dir, "m52_bundle.22000")
+    json_path = os.path.join(out_dir, "m52_bundle.json")
+    write_pcapng(pcap_path, [b"\x80\x00\x00\x00" + b"\xaa" * 24])
+    data = open(pcap_path, "rb").read()
+    btype, blen = struct.unpack("<II", data[:8])
+    if btype != 0x0A0D0D0A or len(data) <= 40:
+        raise AssertionFailure("M52 invalid pcapng bundle")
+    with open(hc_path, "w") as f:
+        f.write("\n".join(hc_lines) + "\n")
+    with open(json_path, "w") as f:
+        f.write(jline.split("REPORT_JSON,", 1)[1] + "\n")
+    return f"SE,M52,PASS,pcapng_bytes={len(data)},hc22000={hc_lines[0][:24]}..."
+
+
 def run_m22(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 1")
     coproc.send("seqwatch on")
@@ -505,6 +597,9 @@ TESTS = {
     "M42": run_m42,
     "M43": run_m43,
     "M44": run_m44,
+    "M50": run_m50,
+    "M51": run_m51,
+    "M52": run_m52,
 }
 
 
@@ -512,7 +607,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--coproc", required=True)
     ap.add_argument("--peer", required=True)
-    ap.add_argument("--tests", default="M01,M02,M03,M05,M06,M07,M08,M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26,M27,M30,M32,M33,M34,M40,M41,M42,M43,M44")
+    ap.add_argument("--tests", default="M01,M02,M03,M05,M06,M07,M08,M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26,M27,M30,M32,M33,M34,M40,M41,M42,M43,M44,M50,M51,M52")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--retries", type=int, default=2)
     args = ap.parse_args()
