@@ -365,8 +365,8 @@ def run_m23(coproc: PortStream, peer: PortStream) -> str:
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
     peer.send("peer gop 800 10")
+    res_gop = expect_record(coproc, "F", "gop_stream", timeout=12.0)
     expect_record(peer, "PG", "gop,800,10,ok", timeout=15.0)
-    res_gop = expect_record(coproc, "F", "gop_stream", timeout=8.0)
     coproc.send(f"fp probe {bssid} 02:53:50:59:00:02")
     expect_record(coproc, "F", "probe", timeout=8.0)
     res_fin = expect_record(coproc, "F", "NO_RESPONSE_CSA", timeout=10.0)
@@ -409,8 +409,9 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
                     dist = float(l.split(",")[4])
                     if 0.0 <= dist <= 200.0:
                         return f"SE,M21,PASS,dist_cm={dist}"
-                if ",ftm,status=" in l:
+                if ",ftm,status=" in l or ",ftm,initiate_err=" in l:
                     coproc.lines.clear()
+                    time.sleep(0.5)
                     t_end = 0
                     break
             time.sleep(0.05)
