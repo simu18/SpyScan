@@ -294,6 +294,8 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
         if (!isprint((unsigned char)tmp_ssid[i]) || tmp_ssid[i] == ',')
           tmp_ssid[i] = '_';
       r.ssid_idx = str_tab_alloc(tmp_ssid);
+      if (sl > 0)
+        pmkid_cache_ssid((const uint8_t *)tmp_ssid, sl);
     }
   } else if (type == WIFI_PKT_MGMT &&
              (h[0] == 0x40 || h[0] == 0x00 || h[0] == 0x20)) {
@@ -315,9 +317,10 @@ static void IRAM_ATTR promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     return; /* other management frames are not needed for E2 */
   }
 
-  /* EAPOL-Key: LLC/SNAP 88 8e at the post-header offset. */
+  /* EAPOL-Key: LLC/SNAP 88 8e at the post-header offset (account for QoS 2B). */
   if (type == WIFI_PKT_DATA && (r.fc0 & 0x0f) == 0x08) {
-    int off = 24 + (((r.fc1 & 0x03) == 0x03) ? 6 : 0);
+    int off = 24 + (((r.fc1 & 0x03) == 0x03) ? 6 : 0) +
+              ((r.fc0 & 0x80) ? 2 : 0);
     if ((int)len >= off + 8 + 4) {
       const uint8_t *llc = h + off;
       if (llc[0] == 0xaa && llc[1] == 0xaa && llc[3] == 0x00 &&
@@ -783,9 +786,10 @@ static void cmd_task(void *arg) {
         }
       }
     } else if (strncmp(line, "cap ", 4) == 0) {
-      if (strncmp(line + 4, "start", 5) == 0)
+      if (strncmp(line + 4, "start", 5) == 0) {
+        esp_wifi_set_promiscuous(true);
         cap_start();
-      else
+      } else
         cap_stop();
     } else if (strncmp(line, "csi ", 4) == 0) {
       sc_out("I,%lu,csi_cmd,%s\n", (unsigned long)t,
@@ -928,6 +932,24 @@ static void cmd_task(void *arg) {
       esp_wifi_set_promiscuous(true);
       esp_wifi_set_channel(s_channel, WIFI_SECOND_CHAN_NONE);
       sc_out("I,%lu,testap,off\n", (unsigned long)t);
+    } else if (strncmp(line, "teststa connect ", 16) == 0) {
+      char ssid[33] = {0}, psk[65] = {0};
+      if (sscanf(line + 16, "%32s %64s", ssid, psk) >= 1) {
+        s_hop_ms = 0;
+        wifi_config_t sc = {0};
+        strncpy((char *)sc.sta.ssid, ssid, sizeof(sc.sta.ssid) - 1);
+        strncpy((char *)sc.sta.password, psk, sizeof(sc.sta.password) - 1);
+        esp_wifi_disconnect();
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_config(WIFI_IF_STA, &sc);
+        esp_wifi_set_promiscuous(true);
+        esp_wifi_connect();
+        sc_out("I,%lu,teststa,connecting,%s\n", (unsigned long)t, ssid);
+      }
+    } else if (strcmp(line, "teststa stop") == 0) {
+      esp_wifi_disconnect();
+      esp_wifi_set_promiscuous(true);
+      sc_out("I,%lu,teststa,off\n", (unsigned long)t);
     } else if (strcmp(line, "selftest") == 0) {
       selftest_run();
     } else if (strncmp(line, "mark ", 5) == 0) {

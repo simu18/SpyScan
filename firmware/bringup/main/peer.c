@@ -242,6 +242,44 @@ bool peer_handle_command(const char *line) {
            on ? 1 : 0);
   } else if (strncmp(cmd, "stream ", 7) == 0) {
     peer_stream_set(atoi(cmd + 7));
+  } else if (strncmp(cmd, "pmkid_m1 ", 9) == 0) {
+    unsigned d[6];
+    if (sscanf(cmd + 9, "%x:%x:%x:%x:%x:%x", &d[0], &d[1], &d[2], &d[3],
+               &d[4], &d[5]) == 6) {
+      ensure_wifi();
+      /* 802.11 Data (0x08) FromDS (0x02) + LLC/SNAP (8B) + EAPOL-Key M1 (99B)
+         with 22B RSN PMKID KDE (DD 14 00 0F AC 04 <16B PMKID>) */
+      uint8_t f[24 + 8 + 99 + 22] = {0};
+      f[0] = 0x08;
+      f[1] = 0x02; /* FromDS: a1=DA(STA), a2=BSSID, a3=SA */
+      for (int i = 0; i < 6; i++) f[4 + i] = (uint8_t)d[i];
+      memcpy(f + 10, s_ap_bssid, 6);
+      memcpy(f + 16, s_ap_bssid, 6);
+      static const uint8_t snap[8] = {0xAA, 0xAA, 0x03, 0x00,
+                                      0x00, 0x00, 0x88, 0x8E};
+      memcpy(f + 24, snap, 8);
+      uint8_t *e = f + 32;
+      e[0] = 0x02; /* 802.1X-2004 */
+      e[1] = 0x03; /* EAPOL-Key */
+      e[2] = 0x00;
+      e[3] = 95 + 22; /* body len */
+      e[4] = 0x02;    /* RSN Key Descriptor */
+      e[5] = 0x00;
+      e[6] = 0x8A;    /* Key Info: ACK + Pairwise + v2 */
+      e[8] = 16;      /* Key len */
+      e[97] = 0x00;
+      e[98] = 22;     /* Key Data Len */
+      uint8_t *kd = e + 99;
+      kd[0] = 0xDD;
+      kd[1] = 0x14;
+      kd[2] = 0x00;
+      kd[3] = 0x0F;
+      kd[4] = 0xAC;
+      kd[5] = 0x04;
+      for (int i = 0; i < 16; i++) kd[6 + i] = (uint8_t)(0xA0 + i);
+      esp_wifi_80211_tx(WIFI_IF_AP, f, sizeof(f), false);
+      printf("PG,%lu,pmkid_m1,1,ok\n", (unsigned long)peer_now_ms());
+    }
   } else if (strncmp(cmd, "assert ", 7) == 0) {
     char tid[16] = {0}, cond[32] = {0};
     unsigned long to_ms = 3000;

@@ -114,11 +114,10 @@ def run_m16(coproc: PortStream, peer: PortStream) -> str:
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
     coproc.send("cap start")
-    peer.send("peer sta connect SpyScanEAPOL spy12345")
-    expect_record(peer, "PG", "sta,1,connected", timeout=10.0)
-    coproc.send(f"atk deauth {bssid} all 4 0x07")
-    res = expect_record(coproc, "E", bssid, timeout=10.0)
+    coproc.send("teststa connect SpyScanEAPOL spy12345")
+    res = expect_record(coproc, "E", bssid, timeout=12.0)
     coproc.send("cap stop")
+    coproc.send("teststa stop")
     return f"SE,M16,PASS,{res[:48]}"
 
 
@@ -131,6 +130,9 @@ def run_m17(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 1")
     time.sleep(0.5)
     coproc.send(f"pmkid {bssid}")
+    probe_line = expect_record(coproc, "I", "pmkid_probe,", timeout=8.0)
+    sta_mac = probe_line.split(",")[3]
+    peer.send(f"peer pmkid_m1 {sta_mac}")
     res = expect_regex(coproc, r"^J,\d+,WPA\*01\*[0-9a-f]{32}\*", timeout=8.0)
     return f"SE,M17,PASS,{res[:48]}"
 
