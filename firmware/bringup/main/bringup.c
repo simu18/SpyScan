@@ -721,11 +721,14 @@ void app_main(void)
                 if (prev_scr == UI_SCREEN_VITALS) {
                     const char *cmd = "vitals off\ncsi off\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
-                } else if (prev_scr == UI_SCREEN_BLE_SNIFFER) {
+                } else if (prev_scr == UI_SCREEN_BLE_SNIFFER || prev_scr == UI_SCREEN_AUTO_FINDER) {
                     const char *cmd = "ble scan off\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
                 }
-                if (s_ui.screen == UI_SCREEN_WIFI_RADAR || s_ui.screen == UI_SCREEN_HARVEST ||
+                if (s_ui.screen == UI_SCREEN_AUTO_FINDER) {
+                    const char *cmd = "hop 300\nhunt on\nble scan on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (s_ui.screen == UI_SCREEN_WIFI_RADAR || s_ui.screen == UI_SCREEN_HARVEST ||
                     s_ui.screen == UI_SCREEN_CAPTURE || s_ui.screen == UI_SCREEN_HOSTILE_RF) {
                     const char *cmd = "hop 300\nhunt on\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
@@ -737,8 +740,13 @@ void app_main(void)
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
                 }
             }
-            if (s_ui.screen == UI_SCREEN_REPORT && (ui_btn & UI_BTN_SEL)) {
+            if ((s_ui.screen == UI_SCREEN_REPORT || s_ui.screen == UI_SCREEN_AUTO_FINDER) && (ui_btn & UI_BTN_SEL)) {
                 report_export_bundle(&s_ui, now_ms());
+                ui_show_banner(&s_ui, "REPORT EXPORTED", OSD_COLOR_GREEN);
+            } else if (s_ui.screen == UI_SCREEN_AUTO_FINDER && (ui_btn & UI_BTN_UP)) {
+                s_ui.ir_hw_triggered = false;
+                s_ui.optical.lens_locked = false;
+                ui_show_banner(&s_ui, "FINDER RESET", OSD_COLOR_CYAN);
             } else if (s_ui.screen == UI_SCREEN_HARVEST && (ui_btn & UI_BTN_SEL)) {
                 char cmd[64];
                 snprintf(cmd, sizeof(cmd), "pmkid %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -775,7 +783,8 @@ void app_main(void)
 #endif
 
         /* ----------------------- SCREENS WITHOUT CAMERA: HUD GRAPHICS ----------------------- */
-        if (s_ui.screen != UI_SCREEN_OPTICAL && s_ui.screen != UI_SCREEN_IR_HUNTER) {
+        if (s_ui.screen != UI_SCREEN_OPTICAL && s_ui.screen != UI_SCREEN_IR_HUNTER &&
+            s_ui.screen != UI_SCREEN_AUTO_FINDER) {
             gpio_set_level(PIN_LED_AXIS, 0);
             gpio_set_level(PIN_LED_OFF, 0);
 

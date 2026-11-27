@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 
 static const char *s_menu_labels[UI_SCREEN_COUNT - 2] = {
+    "1. AUTO CAMERA FINDER",
     "2. OPTICAL RETROREFLECT",
     "3. OPTICAL RANGING (O)",
     "4. PASSIVE IR HUNTER",
@@ -839,6 +840,84 @@ static void render_report(ui_state_t *ui, uint8_t *fb)
     osd_draw_footer(fb, "VIEW", "EXPORT", "MENU");
 }
 
+static void render_auto_finder(ui_state_t *ui, uint8_t *fb)
+{
+    int score = 0;
+    bool opt_hit = ui->optical.lens_locked;
+    bool wifi_stream = (ui->coproc.wifi.is_streaming != 0);
+    bool wifi_close = (ui->coproc.coprocessor_online && ui->coproc.wifi.rssi >= -55 && ui->coproc.wifi.rssi < 0);
+    bool ir_hit = ui->ir_hw_triggered || (ui->boss.ir_class[0] && strcmp(ui->boss.ir_class, "idle") != 0);
+    bool sub_hit = (ui->coproc.subghz.threat_code > 0);
+    bool ble_hit = (ui->coproc.ble.tag_count > 0 && ui->coproc.ble.distance_cm > 0 && ui->coproc.ble.distance_cm <= 250);
+
+    if (opt_hit) score += 45;
+    if (wifi_stream) score += 45;
+    else if (wifi_close) score += 25;
+    if (ir_hit) score += 25;
+    if (sub_hit) score += 25;
+    if (ble_hit) score += 20;
+    if (score > 100) score = 100;
+
+    const char *verdict = (score >= 45) ? "CAMERA FOUND!" :
+                          (score >= 20) ? "SUSPICIOUS" : "AREA CLEAR";
+    uint16_t vcol = (score >= 45) ? OSD_COLOR_RED :
+                    (score >= 20) ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN;
+
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "AUTO CAMERA FINDER", ui->vbat, ui->bat_pct,
+                    (score >= 45) ? "ALERT" : "SWEEP", vcol);
+
+    /* Big Plain-English Verdict Banner */
+    osd_fill_rect(fb, 8, 24, OSD_WIDTH - 16, 46, vcol);
+    osd_draw_rect(fb, 8, 24, OSD_WIDTH - 16, 46, OSD_COLOR_WHITE);
+    osd_printf(fb, 16, 31, OSD_COLOR_WHITE, OSD_TRANSPARENT, 2, "%s", verdict);
+    osd_printf(fb, 16, 54, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
+               "CONFIDENCE: %d%%   %s", score,
+               (wifi_close || opt_hit) ? "CLOSE TARGET (<1m)" : "SCANNING ROOM...");
+
+    /* 5-Layer Plain-English Checklist */
+    int y = 78;
+    osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 14, y + 5, opt_hit ? OSD_COLOR_RED : OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+               "1. LENS GLASS : %s", opt_hit ? "LENS REFLECTION!" : "NONE");
+    osd_printf(fb, 14, y + 20, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "   Range: %.1f m  SNR: %.1f", ui->optical.range_cm / 100.0f, ui->optical.snr);
+
+    y += 40;
+    osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 14, y + 5, wifi_stream ? OSD_COLOR_RED : (wifi_close ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN),
+               OSD_TRANSPARENT, 1, "2. WI-FI VIDEO: %s",
+               wifi_stream ? "STREAMING VIDEO!" : (wifi_close ? "STRONG SIGNAL" : "NORMAL"));
+    osd_printf(fb, 14, y + 20, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "   Ch:%u %d dBm %u kB/s (%02X:%02X)",
+               ui->coproc.wifi.ch, ui->coproc.wifi.rssi, ui->coproc.wifi.tx_kbps,
+               ui->coproc.wifi.mac[4], ui->coproc.wifi.mac[5]);
+
+    y += 40;
+    osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 14, y + 5, ir_hit ? OSD_COLOR_RED : OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+               "3. NIGHT IR   : %s", ir_hit ? "IR LIGHT FOUND!" : "NONE");
+    osd_printf(fb, 14, y + 20, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "   Sensor: %s", ui->boss.ir_class[0] ? ui->boss.ir_class : "idle");
+
+    y += 40;
+    osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 14, y + 5, ble_hit ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+               "4. BLUETOOTH  : %s", ble_hit ? "NEARBY TRACKER" : "CLEAR");
+    osd_printf(fb, 14, y + 20, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "   Tags:%u  Dist:%u cm", ui->coproc.ble.tag_count, ui->coproc.ble.distance_cm);
+
+    y += 40;
+    osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 14, y + 5, sub_hit ? OSD_COLOR_RED : OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+               "5. RADIO BUGS : %s", sub_hit ? "433MHz BUG!" : "CLEAR");
+    osd_printf(fb, 14, y + 20, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "   433MHz: %d dBm  Hostile:%lu", ui->coproc.subghz.rssi_inst,
+               (unsigned long)ui->boss.hostile_score);
+
+    osd_draw_footer(fb, "RESET", "REPORT", "MENU");
+}
+
 void ui_manager_render(ui_state_t *ui, uint8_t *fb)
 {
     if (!ui || !fb) return;
@@ -849,6 +928,9 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
             break;
         case UI_SCREEN_MENU:
             render_menu(ui, fb);
+            break;
+        case UI_SCREEN_AUTO_FINDER:
+            render_auto_finder(ui, fb);
             break;
         case UI_SCREEN_OPTICAL:
             render_optical(ui, fb);

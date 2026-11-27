@@ -18,6 +18,7 @@ extern "C" {
 typedef enum {
     UI_SCREEN_SPLASH = 0,       /* S0: Boot Splash */
     UI_SCREEN_MENU,             /* S1: Main Menu */
+    UI_SCREEN_AUTO_FINDER,      /* Unified All-In-One Camera Finder + Report */
     UI_SCREEN_OPTICAL,          /* S2: Cat's Eye Retroreflection */
     UI_SCREEN_RANGE,            /* S3: Retro-Spot Optical Ranging */
     UI_SCREEN_IR_HUNTER,        /* S4: Passive NIR Night-Vision */
