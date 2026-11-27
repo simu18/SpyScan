@@ -15,6 +15,13 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "nvs_flash.h"
+#ifdef CONFIG_BT_ENABLED
+#include "esp_bt.h"
+#include "esp_bt_device.h"
+#include "esp_bt_main.h"
+#include "esp_gap_ble_api.h"
+#include "esp_gatts_api.h"
+#endif
 
 static bool s_wifi_up = false;
 static bool s_ap_active = false;
@@ -274,6 +281,100 @@ static void peer_http_get(const char *ip) {
   }
 }
 
+#ifdef CONFIG_BT_ENABLED
+static bool s_peer_bt_up = false;
+static volatile bool s_peer_saw_apple = false;
+static volatile bool s_peer_saw_findmy = false;
+static volatile bool s_peer_ble_scanning = false;
+static uint16_t s_gatts_svc_handle = 0;
+
+static void peer_ble_gap_cb(esp_gap_ble_cb_event_t event,
+                            esp_ble_gap_cb_param_t *param) {
+  if (event == ESP_GAP_BLE_SET_EXT_SCAN_PARAMS_COMPLETE_EVT &&
+      s_peer_ble_scanning) {
+    esp_ble_gap_start_ext_scan(5, 0);
+  } else if (event == ESP_GAP_BLE_EXT_ADV_REPORT_EVT &&
+             s_peer_ble_scanning) {
+    const uint8_t *d = param->ext_adv_report.params.adv_data;
+    int len = param->ext_adv_report.params.adv_data_len;
+    for (int i = 0; i + 4 <= len;) {
+      uint8_t flen = d[i];
+      if (!flen || i + 1 + flen > len)
+        break;
+      if (d[i + 1] == 0xFF && flen >= 4 && d[i + 2] == 0x4C &&
+          d[i + 3] == 0x00) {
+        s_peer_saw_apple = true;
+        if (flen >= 5 && d[i + 4] == 0x12)
+          s_peer_saw_findmy = true;
+      }
+      i += 1 + flen;
+    }
+  }
+}
+
+static void peer_gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
+                          esp_ble_gatts_cb_param_t *param) {
+  if (event == ESP_GATTS_REG_EVT) {
+    esp_gatt_srvc_id_t sid = {
+        .is_primary = true,
+        .id.inst_id = 0,
+        .id.uuid = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x180F},
+    };
+    esp_ble_gatts_create_service(gatts_if, &sid, 4);
+  } else if (event == ESP_GATTS_CREATE_EVT) {
+    s_gatts_svc_handle = param->create.service_handle;
+    esp_ble_gatts_start_service(s_gatts_svc_handle);
+    esp_bt_uuid_t cu = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x2A19};
+    uint8_t val = 99;
+    esp_attr_value_t av = {.attr_max_len = 1, .attr_len = 1, .attr_value = &val};
+    esp_ble_gatts_add_char(s_gatts_svc_handle, &cu, ESP_GATT_PERM_READ,
+                           ESP_GATT_CHAR_PROP_BIT_READ, &av, NULL);
+  }
+}
+
+static void peer_ble_ensure(void) {
+  if (s_peer_bt_up)
+    return;
+  esp_err_t r = nvs_flash_init();
+  if (r == ESP_ERR_NVS_NO_FREE_PAGES || r == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    nvs_flash_erase();
+    nvs_flash_init();
+  }
+  esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+  esp_bt_controller_init(&cfg);
+  esp_bt_controller_enable(ESP_BT_MODE_BLE);
+  esp_bluedroid_init();
+  esp_bluedroid_enable();
+  esp_ble_gap_register_callback(peer_ble_gap_cb);
+  esp_ble_gatts_register_callback(peer_gatts_cb);
+  esp_ble_gatts_app_register(0);
+  s_peer_bt_up = true;
+}
+
+static void peer_ble_ext_adv_send(const uint8_t *raw, size_t len, bool connectable,
+                                  const uint8_t *rand_mac) {
+  esp_ble_gap_ext_adv_params_t ap = {
+      .type = connectable ? ESP_BLE_GAP_SET_EXT_ADV_PROP_LEGACY_IND
+                          : ESP_BLE_GAP_SET_EXT_ADV_PROP_LEGACY_NONCONN,
+      .interval_min = 0x20,
+      .interval_max = 0x20,
+      .channel_map = ADV_CHNL_ALL,
+      .own_addr_type = rand_mac ? BLE_ADDR_TYPE_RANDOM : BLE_ADDR_TYPE_PUBLIC,
+      .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+      .primary_phy = ESP_BLE_GAP_PHY_1M,
+      .secondary_phy = ESP_BLE_GAP_PHY_1M,
+      .sid = 0,
+  };
+  esp_ble_gap_ext_adv_set_params(0, &ap);
+  if (rand_mac)
+    esp_ble_gap_ext_adv_set_rand_addr(0, (uint8_t *)rand_mac);
+  esp_ble_gap_config_ext_adv_data_raw(0, (uint16_t)len, (uint8_t *)raw);
+  vTaskDelay(pdMS_TO_TICKS(15));
+  esp_ble_gap_ext_adv_t ext = {.instance = 0, .duration = 0, .max_events = 0};
+  esp_ble_gap_ext_adv_start(1, &ext);
+}
+#endif
+
 void peer_init(void) {
   printf("I,%lu,peer,ready,CONFIG_SPYSCAN_PEER=1\n",
          (unsigned long)peer_now_ms());
@@ -355,6 +456,91 @@ bool peer_handle_command(const char *line) {
            s_ie_found ? 1 : 0, s_ie_found ? "rfc8910" : "missing");
   } else if (strncmp(cmd, "http get ", 9) == 0) {
     peer_http_get(cmd + 9);
+#ifdef CONFIG_BT_ENABLED
+  } else if (strcmp(cmd, "ble init") == 0) {
+    peer_ble_ensure();
+    uint8_t mac[6] = {0};
+    esp_ble_gap_get_local_used_addr(mac, &(uint8_t){0});
+    const uint8_t *bm = esp_bt_dev_get_address();
+    if (bm) memcpy(mac, bm, 6);
+    printf("PG,%lu,ble,1,%02x:%02x:%02x:%02x:%02x:%02x\n",
+           (unsigned long)peer_now_ms(), mac[0], mac[1], mac[2], mac[3],
+           mac[4], mac[5]);
+  } else if (strcmp(cmd, "ble airtag") == 0) {
+    peer_ble_ensure();
+    static const uint8_t airtag[31] = {
+        0x1E, 0xFF, 0x4C, 0x00, 0x12, 0x19, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x01, 0x02,
+        0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B};
+    static const uint8_t rmac[6] = {0xD2, 0x53, 0x50, 0x59, 0x00, 0x40};
+    peer_ble_ext_adv_send(airtag, sizeof(airtag), false, rmac);
+    printf("PG,%lu,ble_airtag,1,ok\n", (unsigned long)peer_now_ms());
+  } else if (strcmp(cmd, "ble gatt") == 0) {
+    peer_ble_ensure();
+    static const uint8_t adv[13] = {0x02, 0x01, 0x06, 0x08, 0x09, 'S', 'p',
+                                    'y',  'P',  'e',  'e',  'r',  0x00};
+    peer_ble_ext_adv_send(adv, 12, true, NULL);
+    printf("PG,%lu,ble_gatt,1,ok\n", (unsigned long)peer_now_ms());
+  } else if (strncmp(cmd, "ble scan ", 9) == 0) {
+    peer_ble_ensure();
+    int ms = atoi(cmd + 9);
+    if (ms < 500) ms = 2000;
+    s_peer_saw_apple = false;
+    s_peer_saw_findmy = false;
+    s_peer_ble_scanning = true;
+    static esp_ble_ext_scan_params_t sp = {
+        .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
+        .filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
+        .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
+        .cfg_mask = ESP_BLE_GAP_EXT_SCAN_CFG_UNCODE_MASK,
+        .uncoded_cfg = {.scan_type = BLE_SCAN_TYPE_PASSIVE,
+                        .scan_interval = 0x50,
+                        .scan_window = 0x30},
+    };
+    esp_ble_gap_set_ext_scan_params(&sp);
+    for (int i = 0; i < ms / 100 && !(s_peer_saw_apple && s_peer_saw_findmy); i++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    s_peer_ble_scanning = false;
+    esp_ble_gap_stop_ext_scan();
+    printf("PG,%lu,ble_scan,apple=%d,findmy=%d\n", (unsigned long)peer_now_ms(),
+           s_peer_saw_apple ? 1 : 0, s_peer_saw_findmy ? 1 : 0);
+  } else if (strncmp(cmd, "ble churn ", 10) == 0) {
+    peer_ble_ensure();
+    int n = atoi(cmd + 10);
+    if (n < 15) n = 30;
+    static const uint8_t p[7] = {0x02, 0x01, 0x06, 0x03, 0x09, 'S', 'P'};
+    esp_ble_gap_ext_adv_params_t ap = {
+        .type = ESP_BLE_GAP_SET_EXT_ADV_PROP_LEGACY_NONCONN,
+        .interval_min = 0x20,
+        .interval_max = 0x20,
+        .channel_map = ADV_CHNL_ALL,
+        .own_addr_type = BLE_ADDR_TYPE_RANDOM,
+        .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+        .primary_phy = ESP_BLE_GAP_PHY_1M,
+        .secondary_phy = ESP_BLE_GAP_PHY_1M,
+        .sid = 0,
+    };
+    esp_ble_gap_ext_adv_set_params(0, &ap);
+    esp_ble_gap_config_ext_adv_data_raw(0, sizeof(p), (uint8_t *)p);
+    vTaskDelay(pdMS_TO_TICKS(30));
+    for (int i = 0; i < n; i++) {
+      uint8_t rmac[6] = {0xC0, 0x53, 0x50, 0x59, (uint8_t)(i >> 8), (uint8_t)(i + 1)};
+      esp_ble_gap_ext_adv_set_rand_addr(0, rmac);
+      vTaskDelay(pdMS_TO_TICKS(15));
+      esp_ble_gap_ext_adv_t ext = {.instance = 0, .duration = 0, .max_events = 0};
+      esp_ble_gap_ext_adv_start(1, &ext);
+      vTaskDelay(pdMS_TO_TICKS(120));
+      esp_ble_gap_ext_adv_stop(1, &(uint8_t){0});
+      vTaskDelay(pdMS_TO_TICKS(25));
+    }
+    printf("PG,%lu,ble_churn,%d,ok\n", (unsigned long)peer_now_ms(), n);
+  } else if (strcmp(cmd, "ble off") == 0) {
+    if (s_peer_bt_up) {
+      esp_ble_gap_ext_adv_stop(1, &(uint8_t){0});
+    }
+    printf("PG,%lu,ble,0,off\n", (unsigned long)peer_now_ms());
+#endif
   } else if (strncmp(cmd, "mod ", 4) == 0) {
     float hz = 0.0f;
     int depth = 0;

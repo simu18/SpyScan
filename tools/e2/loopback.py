@@ -74,6 +74,75 @@ def run_m34(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M34,PASS,{res}"
 
 
+def run_m40(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("ble scan on")
+    expect_record(coproc, "I", "ble_scan,on", timeout=8.0)
+    peer.send("peer ble airtag")
+    expect_record(peer, "PG", "ble_airtag,1,ok", timeout=8.0)
+    res = expect_record(coproc, "L", ",1,", timeout=10.0)
+    coproc.send("ble scan off")
+    peer.send("peer ble off")
+    return f"SE,M40,PASS,{res}"
+
+
+def run_m41(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer ble init")
+    expect_record(peer, "PG", "ble,1,", timeout=8.0)
+    coproc.send("ble 25")
+    res = expect_record(coproc, "X", "ble,", timeout=8.0)
+    peer.send("peer ble scan 3000")
+    s_line = expect_record(peer, "PG", "apple=1", timeout=8.0)
+    expect_record(coproc, "X", ",done", timeout=10.0)
+    return f"SE,M41,PASS,{res};{s_line}"
+
+
+def run_m42(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer ble init")
+    expect_record(peer, "PG", "ble,1,", timeout=8.0)
+    coproc.send("findmy 3")
+    res = expect_record(coproc, "X", "findmy,", timeout=8.0)
+    try:
+        time.sleep(0.3)
+        peer.send("peer ble scan 5000")
+        s_line = expect_record(peer, "PG", "findmy=1", timeout=10.0)
+    finally:
+        coproc.send("findmy off")
+        time.sleep(0.3)
+    return f"SE,M42,PASS,{res};{s_line}"
+
+
+def run_m43(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer ble init")
+    b_line = expect_record(peer, "PG", "ble,1,", timeout=8.0)
+    ble_mac = b_line.split(",")[-1]
+    peer.send("peer ble off")
+    expect_record(peer, "PG", "ble,0,off", timeout=8.0)
+    time.sleep(0.2)
+    peer.send("peer ble gatt")
+    expect_record(peer, "PG", "ble_gatt,1,ok", timeout=8.0)
+    try:
+        time.sleep(0.5)
+        coproc.send(f"ble enum {ble_mac}")
+        expect_record(coproc, "X", "enum,done", timeout=12.0)
+        recent = "\n".join(coproc.lines[-10:])
+        if "enum,0x180f" not in recent:
+            raise AssertionFailure(f"M43 missing 0x180f in {recent}")
+        svc = [l for l in coproc.lines[-10:] if "enum,0x180f" in l][-1]
+    finally:
+        peer.send("peer ble off")
+        time.sleep(0.2)
+    return f"SE,M43,PASS,{svc}"
+
+
+def run_m44(coproc: PortStream, peer: PortStream) -> str:
+    coproc.send("ble scan on")
+    expect_record(coproc, "I", "ble_scan,on", timeout=8.0)
+    peer.send("peer ble churn 55")
+    res = expect_record(coproc, "A2", "BLE_CHURN", timeout=15.0)
+    coproc.send("ble scan off")
+    return f"SE,M44,PASS,{res}"
+
+
 def run_m26(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -347,6 +416,11 @@ TESTS = {
     "M32": run_m32,
     "M33": run_m33,
     "M34": run_m34,
+    "M40": run_m40,
+    "M41": run_m41,
+    "M42": run_m42,
+    "M43": run_m43,
+    "M44": run_m44,
 }
 
 
@@ -354,7 +428,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--coproc", required=True)
     ap.add_argument("--peer", required=True)
-    ap.add_argument("--tests", default="M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26")
+    ap.add_argument("--tests", default="M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26,M30,M32,M33,M34,M40,M41,M42,M43,M44")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--retries", type=int, default=2)
     args = ap.parse_args()

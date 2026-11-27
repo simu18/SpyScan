@@ -827,6 +827,10 @@ static void cmd_task(void *arg) {
       if (strncmp(line + 4, "off", 3) == 0) {
         ble_down();
         sc_out("I,%lu,ble,off\n", (unsigned long)t);
+      } else if (strcmp(line + 4, "scan on") == 0) {
+        ble_scan_enable(true);
+      } else if (strcmp(line + 4, "scan off") == 0) {
+        ble_scan_enable(false);
       } else if (strncmp(line + 4, "enum ", 5) == 0) {
         unsigned b[6];
         if (sscanf(line + 9, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3],
@@ -836,7 +840,7 @@ static void cmd_task(void *arg) {
           ble_enum_start(bb);
         }
       } else {
-        uint16_t r = (uint16_t)atoi(line + 7);
+        uint16_t r = (uint16_t)atoi(line + 4);
         ble_flood(r ? r : 4);
       }
     } else if (strncmp(line, "compass ", 8) == 0) {

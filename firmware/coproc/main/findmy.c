@@ -1,4 +1,5 @@
 #include "findmy.h"
+#include "ble_spam.h"
 #include "esp_gap_ble_api.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -17,7 +18,7 @@ bool findmy_keygen(void) {
 /* 35 bytes: AD len 0x1E, mfr, Apple, type 0x12, len 0x19, status, 28-byte X. */
 static size_t findmy_payload(uint8_t *out) {
   uint8_t *p = out;
-  *p++ = 0x1E;
+  *p++ = 0x22; /* 34 bytes following (1+2+1+1+1+28) */
   *p++ = 0xFF;
   *p++ = 0x4C;
   *p++ = 0x00;
@@ -30,25 +31,31 @@ static size_t findmy_payload(uint8_t *out) {
 }
 
 void findmy_broadcast(uint8_t rounds) {
-  if (!findmy_keygen()) {
+  if (!ble_up() || !findmy_keygen()) {
     sc_out("X,0,findmy,0,keygen_fail\n");
     return;
   }
 
   esp_ble_gap_ext_adv_params_t par = {
       .type = ESP_BLE_GAP_SET_EXT_ADV_PROP_NONCONN_NONSCANNABLE_UNDIRECTED,
-      .interval_min = 0x00A0,
-      .interval_max = 0x00A0,
+      .interval_min = 0x0020,
+      .interval_max = 0x0020,
       .channel_map = ADV_CHNL_ALL,
       .own_addr_type = BLE_ADDR_TYPE_RANDOM,
       .filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
       .primary_phy = ESP_BLE_GAP_PHY_1M,
-      .secondary_phy = ESP_BLE_GAP_PHY_2M,
+      .secondary_phy = ESP_BLE_GAP_PHY_1M,
       .sid = 0,
       .scan_req_notif = false,
   };
   uint8_t inst = 0;
+  esp_ble_gap_ext_adv_stop(1, &inst);
+  vTaskDelay(pdMS_TO_TICKS(20));
   esp_ble_gap_ext_adv_set_params(inst, &par);
+  esp_bd_addr_t a;
+  esp_fill_random(a, sizeof(a));
+  a[0] |= 0xC0; /* static random address */
+  esp_ble_gap_ext_adv_set_rand_addr(inst, a);
 
   uint8_t pl[40];
   size_t n = findmy_payload(pl);
