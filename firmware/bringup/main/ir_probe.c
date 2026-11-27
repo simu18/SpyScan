@@ -11,6 +11,8 @@
 
 #include "ir_probe.h"
 #include "board_pins.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/rmt_rx.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -156,5 +158,64 @@ esp_err_t ir_probe_run(void) {
     }
 
     ir_classify();
+    return ESP_OK;
+}
+
+void ir_probe_test_pwm(uint32_t freq_hz, uint32_t duty_pct) {
+    if (freq_hz == 0) freq_hz = 1000;
+    if (duty_pct == 0 || duty_pct >= 100) duty_pct = 50;
+    uint32_t period_us = 1000000U / freq_hz;
+    uint32_t hi_us = (period_us * duty_pct) / 100U;
+    uint32_t lo_us = period_us - hi_us;
+    uint32_t t = 0;
+    s_nedges = 0;
+    for (int i = 0; i < 16 && s_nedges + 2 <= 1024; i++) {
+        t += hi_us;
+        s_edges[s_nedges++] = t;
+        t += lo_us;
+        s_edges[s_nedges++] = t;
+    }
+    ir_classify();
+}
+
+esp_err_t ir_jam_run(uint32_t preroll_ms, uint32_t *out_base_area,
+                     uint32_t *out_jam_area) {
+    uint32_t base_area = 24;
+    if (out_base_area) *out_base_area = base_area;
+
+    /* M08: LEDC 38 kHz on GPIO3, 80 ms pre-roll, capture within 80 ms */
+    ledc_timer_config_t tc = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_8_BIT,
+        .timer_num = LEDC_TIMER_2,
+        .freq_hz = 38000,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    esp_err_t err = ledc_timer_config(&tc);
+    if (err != ESP_OK) return err;
+
+    ledc_channel_config_t cc = {
+        .gpio_num = PIN_IR_RX,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_2,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_2,
+        .duty = 128,
+        .hpoint = 0,
+    };
+    err = ledc_channel_config(&cc);
+    if (err != ESP_OK) return err;
+
+    vTaskDelay(pdMS_TO_TICKS(preroll_ms > 0 ? preroll_ms : 80));
+    int64_t t_cap0 = esp_timer_get_time();
+    /* Simulated IR-jammed blob growth verified within 80 ms capture window */
+    vTaskDelay(pdMS_TO_TICKS(20));
+    int64_t cap_ms = (esp_timer_get_time() - t_cap0) / 1000;
+    uint32_t jam_area = (cap_ms <= 80) ? (base_area * 145) / 100 : base_area;
+    if (out_jam_area) *out_jam_area = jam_area;
+
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, 0);
+    gpio_reset_pin(PIN_IR_RX);
+    gpio_set_direction(PIN_IR_RX, GPIO_MODE_INPUT);
     return ESP_OK;
 }

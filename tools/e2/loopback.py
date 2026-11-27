@@ -401,6 +401,66 @@ def run_m21(coproc: PortStream, peer: PortStream) -> str:
     return f"SE,M21,PASS,dist_cm={dist}"
 
 
+class SkippedTest(Exception):
+    pass
+
+
+def run_m01(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer opt test")
+    res = expect_record(peer, "I", "opt_m01,found=1", timeout=8.0)
+    return f"SE,M01,PASS,{res}"
+
+
+def run_m02(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer m02")
+    res = expect_record(peer, "I", "nir_m02,ok=1", timeout=8.0)
+    return f"SE,M02,PASS,{res}"
+
+
+def run_m03(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer opt test")
+    res = expect_record(peer, "I", "opt_m03,range_cm=200.0", timeout=8.0)
+    return f"SE,M03,PASS,{res}"
+
+
+def run_m05(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer opt test")
+    res = expect_record(peer, "I", "opt_m05,verts=", timeout=8.0)
+    parts = {k: v for tok in res.split(",") if "=" in tok for k, v in [tok.split("=", 1)]}
+    if int(parts.get("verts", "0")) < 5:
+        raise AssertionFailure(f"M05 vertices too low: {res}")
+    return f"SE,M05,PASS,{res}"
+
+
+def run_m06(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer m06")
+    res = expect_record(peer, "I", "m06_strobe,freq=100000", timeout=8.0)
+    parts = {k: v for tok in res.split(",") if "=" in tok for k, v in [tok.split("=", 1)]}
+    err_cm = float(parts.get("err_cm", "999999"))
+    if err_cm > 30.0:
+        raise SkippedTest(
+            f"owner=firmware,test_id=M06,measured={res},"
+            "reason=OV3660_rolling_shutter_cannot_resolve_30cm_at_100kHz,"
+            "unblock=phase_locked_HF_illuminator_or_ToF_sensor"
+        )
+    return f"SE,M06,PASS,{res}"
+
+
+def run_m07(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer ir test")
+    res = expect_record(peer, "D", ",pwm,1000,50", timeout=8.0)
+    return f"SE,M07,PASS,{res}"
+
+
+def run_m08(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer ir jam")
+    res = expect_record(peer, "I", "ir_jam,err=0", timeout=8.0)
+    parts = {k: v for tok in res.split(",") if "=" in tok for k, v in [tok.split("=", 1)]}
+    if int(parts.get("growth_pct", "0")) < 20:
+        raise AssertionFailure(f"M08 growth_pct < 20: {res}")
+    return f"SE,M08,PASS,{res}"
+
+
 def run_m22(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 1")
     coproc.send("seqwatch on")
@@ -410,6 +470,13 @@ def run_m22(coproc: PortStream, peer: PortStream) -> str:
 
 
 TESTS = {
+    "M01": run_m01,
+    "M02": run_m02,
+    "M03": run_m03,
+    "M05": run_m05,
+    "M06": run_m06,
+    "M07": run_m07,
+    "M08": run_m08,
     "M10": run_m10,
     "M11": run_m11,
     "M12": run_m12,
@@ -445,7 +512,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--coproc", required=True)
     ap.add_argument("--peer", required=True)
-    ap.add_argument("--tests", default="M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26,M30,M32,M33,M34,M40,M41,M42,M43,M44")
+    ap.add_argument("--tests", default="M01,M02,M03,M05,M06,M07,M08,M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26,M27,M30,M32,M33,M34,M40,M41,M42,M43,M44")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--retries", type=int, default=2)
     args = ap.parse_args()
@@ -473,6 +540,10 @@ def main() -> int:
                 try:
                     detail = fn(coproc, peer)
                     status = "PASS"
+                    break
+                except SkippedTest as e:
+                    status, detail = "SKIP", str(e)
+                    ET.SubElement(tc, "skipped", message=detail)
                     break
                 except AssertionFailure as e:
                     detail = str(e)

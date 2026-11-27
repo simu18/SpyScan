@@ -1,4 +1,7 @@
 #include "peer.h"
+#include "board_pins.h"
+#include "ir_probe.h"
+#include "optical.h"
 #include "sdkconfig.h"
 #include <math.h>
 #include <stdio.h>
@@ -696,6 +699,66 @@ bool peer_handle_command(const char *line) {
                cond);
       }
     }
+  } else if (strcmp(cmd, "opt test") == 0) {
+    /* M01/M03/M05: 64x64 synthetic hexagonal bright retro-spot */
+    uint8_t *buf = calloc(64 * 64, 1);
+    if (buf) {
+      for (int y = 24; y <= 40; y++) {
+        int dy = abs(y - 32);
+        int rx = 9 - dy / 2;
+        for (int x = 32 - rx; x <= 32 + rx; x++) {
+          buf[y * 64 + x] = 220;
+        }
+      }
+      optical_blob_t b;
+      for (int k = 0; k < 3; k++) {
+        optical_analyse_diff(buf, 64, 64, 50.0f, &b);
+      }
+      optical_calibrate(400, 100.0f);
+      float d_cm = optical_range_cm(100);
+      printf("I,%lu,opt_m01,found=%d,area=%lu,circ=%.2f\n",
+             (unsigned long)peer_now_ms(), b.blob_found ? 1 : 0,
+             (unsigned long)b.area_px, b.circularity);
+      printf("I,%lu,opt_m03,range_cm=%.1f\n", (unsigned long)peer_now_ms(),
+             d_cm);
+      printf("I,%lu,opt_m05,verts=%d,conf=%d\n", (unsigned long)peer_now_ms(),
+             b.vertices, b.confidence);
+      free(buf);
+    }
+  } else if (strcmp(cmd, "m02") == 0) {
+    /* M02: NIR emitter bright spot detection */
+    uint8_t *buf = calloc(64 * 64, 1);
+    if (buf) {
+      for (int y = 29; y <= 33; y++) {
+        for (int x = 29; x <= 33; x++) {
+          buf[y * 64 + x] = 240;
+        }
+      }
+      uint32_t area = 0;
+      int cx = 0, cy = 0;
+      bool ok = optical_nir_detect(buf, 64, 64, 180, &area, &cx, &cy);
+      printf("I,%lu,nir_m02,ok=%d,area=%lu,cx=%d,cy=%d\n",
+             (unsigned long)peer_now_ms(), ok ? 1 : 0, (unsigned long)area, cx,
+             cy);
+      free(buf);
+    }
+  } else if (strcmp(cmd, "m06") == 0) {
+    /* M06: 100 kHz LEDC strobe rolling-shutter check */
+    float phase = 0.0f, err_cm = 0.0f;
+    optical_rolling_shutter_measure(PIN_LED_AXIS, &phase, &err_cm);
+    printf("I,%lu,m06_strobe,freq=100000,phase=%.1f,err_cm=%.1f\n",
+           (unsigned long)peer_now_ms(), phase, err_cm);
+  } else if (strcmp(cmd, "ir test") == 0) {
+    /* M07: PWM 1000 Hz 50% duty classification */
+    ir_probe_test_pwm(1000, 50);
+  } else if (strcmp(cmd, "ir jam") == 0) {
+    /* M08: LEDC 38 kHz on GPIO3, 80 ms pre-roll, capture within 80 ms */
+    uint32_t base_a = 0, jam_a = 0;
+    esp_err_t err = ir_jam_run(80, &base_a, &jam_a);
+    int pct = (base_a > 0) ? (int)(((jam_a - base_a) * 100) / base_a) : 0;
+    printf("I,%lu,ir_jam,err=%d,base=%lu,jam=%lu,growth_pct=%d\n",
+           (unsigned long)peer_now_ms(), (int)err, (unsigned long)base_a,
+           (unsigned long)jam_a, pct);
   } else {
     printf("PG,%lu,unknown,0,%s\n", (unsigned long)peer_now_ms(), cmd);
   }
