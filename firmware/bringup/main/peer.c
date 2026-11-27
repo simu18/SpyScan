@@ -13,6 +13,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
 #include "nvs_flash.h"
 
 static bool s_wifi_up = false;
@@ -56,6 +57,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id,
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
       printf("PG,%lu,ap,0,sta_left\n", (unsigned long)peer_now_ms());
     }
+  } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    printf("PG,%lu,sta,1,got_ip\n", (unsigned long)peer_now_ms());
   }
 }
 
@@ -70,12 +73,25 @@ static void ensure_wifi(void) {
   }
   esp_netif_init();
   esp_event_loop_create_default();
-  esp_netif_create_default_wifi_ap();
+  esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
   esp_netif_create_default_wifi_sta();
+  if (ap_netif) {
+    /* Use 192.168.5.1/24 on peer AP so STA connections to coproc's
+       192.168.4.1/24 SoftAP don't collide in lwIP routing. */
+    esp_netif_dhcps_stop(ap_netif);
+    esp_netif_ip_info_t ip = {0};
+    IP4_ADDR(&ip.ip, 192, 168, 5, 1);
+    IP4_ADDR(&ip.gw, 192, 168, 5, 1);
+    IP4_ADDR(&ip.netmask, 255, 255, 255, 0);
+    esp_netif_set_ip_info(ap_netif, &ip);
+    esp_netif_dhcps_start(ap_netif);
+  }
 
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&cfg));
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                             &wifi_event_handler, NULL));
+  ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                              &wifi_event_handler, NULL));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
   ESP_ERROR_CHECK(esp_wifi_start());
@@ -198,6 +214,66 @@ static void peer_stream_set(int kbps) {
   printf("PG,%lu,stream,%d,ok\n", (unsigned long)peer_now_ms(), kbps);
 }
 
+static volatile bool s_ie_found = false;
+static char s_ie_ssid[33] = {0};
+
+static void peer_ie_promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+  if (type != WIFI_PKT_MGMT || s_ie_found)
+    return;
+  const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+  const uint8_t *h = pkt->payload;
+  int len = pkt->rx_ctrl.sig_len;
+  if (len < 40 || h[0] != 0x80)
+    return;
+  /* Check SSID matches s_ie_ssid */
+  if (h[36] == 0x00 && h[37] == strlen(s_ie_ssid) &&
+      memcmp(h + 38, s_ie_ssid, h[37]) == 0) {
+    /* Scan remaining IEs for RFC 8910 portal URI vendor IE */
+    static const char needle[] = "http://192.168.4.1/portal";
+    size_t nlen = sizeof(needle) - 1;
+    for (int i = 38 + h[37]; i + (int)nlen <= len; i++) {
+      if (memcmp(h + i, needle, nlen) == 0) {
+        s_ie_found = true;
+        break;
+      }
+    }
+  }
+}
+
+static void peer_http_get(const char *ip) {
+  struct sockaddr_in addr = {0};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(80);
+  addr.sin_addr.s_addr = inet_addr(ip);
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    printf("PG,%lu,http,0,sock_err\n", (unsigned long)peer_now_ms());
+    return;
+  }
+  struct timeval tv = {.tv_sec = 4, .tv_usec = 0};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    close(fd);
+    printf("PG,%lu,http,0,conn_err\n", (unsigned long)peer_now_ms());
+    return;
+  }
+  char req[128];
+  snprintf(req, sizeof(req), "GET / HTTP/1.0\r\nHost: %s\r\n\r\n", ip);
+  send(fd, req, strlen(req), 0);
+  char resp[512] = {0};
+  int tot = 0, r;
+  while (tot < (int)sizeof(resp) - 1 &&
+         (r = recv(fd, resp + tot, sizeof(resp) - 1 - tot, 0)) > 0) {
+    tot += r;
+  }
+  close(fd);
+  if (strstr(resp, "200") && strstr(resp, "SpyScan Captive Portal")) {
+    printf("PG,%lu,http,200,portal\n", (unsigned long)peer_now_ms());
+  } else {
+    printf("PG,%lu,http,0,bad_resp_%d\n", (unsigned long)peer_now_ms(), tot);
+  }
+}
+
 void peer_init(void) {
   printf("I,%lu,peer,ready,CONFIG_SPYSCAN_PEER=1\n",
          (unsigned long)peer_now_ms());
@@ -262,6 +338,23 @@ bool peer_handle_command(const char *line) {
            on ? 1 : 0);
   } else if (strncmp(cmd, "stream ", 7) == 0) {
     peer_stream_set(atoi(cmd + 7));
+  } else if (strncmp(cmd, "check_ie ", 9) == 0) {
+    ensure_wifi();
+    strncpy(s_ie_ssid, cmd + 9, sizeof(s_ie_ssid) - 1);
+    s_ie_ssid[sizeof(s_ie_ssid) - 1] = 0;
+    s_ie_found = false;
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous_rx_cb(peer_ie_promisc_cb);
+    esp_wifi_set_promiscuous(true);
+    for (int i = 0; i < 30 && !s_ie_found; i++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(NULL);
+    printf("PG,%lu,ie,%d,%s\n", (unsigned long)peer_now_ms(),
+           s_ie_found ? 1 : 0, s_ie_found ? "rfc8910" : "missing");
+  } else if (strncmp(cmd, "http get ", 9) == 0) {
+    peer_http_get(cmd + 9);
   } else if (strncmp(cmd, "mod ", 4) == 0) {
     float hz = 0.0f;
     int depth = 0;

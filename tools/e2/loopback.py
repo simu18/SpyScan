@@ -31,6 +31,24 @@ def sync_both(coproc: PortStream, peer: PortStream) -> None:
     wait_ready(peer, "peer,ready", 8000)
 
 
+def run_m26(coproc: PortStream, peer: PortStream) -> str:
+    peer.send("peer reset")
+    expect_record(peer, "PG", "reset,1", timeout=8.0)
+    coproc.send("evil start SpyScanEvilTwin")
+    expect_record(coproc, "I", "evil,start,SpyScanEvilTwin", timeout=8.0)
+    time.sleep(0.8)
+    peer.send("peer check_ie SpyScanEvilTwin")
+    expect_record(peer, "PG", "ie,1,rfc8910", timeout=8.0)
+    peer.send("peer sta connect SpyScanEvilTwin ")
+    expect_record(peer, "PG", "sta,1,got_ip", timeout=12.0)
+    evil_cli = expect_record(coproc, "I", "evil_client,", timeout=8.0)
+    peer.send("peer http get 192.168.4.1")
+    http_res = expect_record(peer, "PG", "http,200,portal", timeout=8.0)
+    coproc.send("evil stop")
+    expect_record(coproc, "I", "evil,stop", timeout=8.0)
+    return f"SE,M26,PASS,{evil_cli};{http_res}"
+
+
 def run_m10(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -280,6 +298,7 @@ TESTS = {
     "M23": run_m23,
     "M24": run_m24,
     "M25": run_m25,
+    "M26": run_m26,
 }
 
 
@@ -287,7 +306,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--coproc", required=True)
     ap.add_argument("--peer", required=True)
-    ap.add_argument("--tests", default="M11,M12,M13,M14,M15,M19,M21,M22")
+    ap.add_argument("--tests", default="M10,M11,M12,M13,M14,M15,M16,M17,M18,M19,M20,M21,M22,M23,M24,M25,M26")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--retries", type=int, default=2)
     args = ap.parse_args()
