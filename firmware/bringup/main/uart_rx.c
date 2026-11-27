@@ -64,20 +64,25 @@ bool uart_rx_parse_line(const char *line, ui_state_t *ui, uint32_t now_ms,
         char mac_str[24] = {0}, role = '?';
         if (sscanf(line, "B,%lu,%d,%23[^,],%lu,%lu,%lu,%lu,%d,%c",
                    &t_ms, &ch, mac_str, &tx_b, &tx_n, &rx_b, &rx_n, &rssi, &role) >= 8) {
-            ui->coproc.wifi.ch = (uint8_t)ch;
-            if (rssi != 0) {
-                int last_rssi = ui->coproc.wifi.rssi;
-                ui->coproc.wifi.rssi = (int8_t)rssi;
-                if (last_rssi != 0 && last_rssi != -95) {
-                    ui->coproc.wifi.trend_slope = (int8_t)(rssi - last_rssi);
+            static uint32_t s_last_stream_ms = 0;
+            bool streaming_now = (tx_b > 2000);
+            if (streaming_now) s_last_stream_ms = now_ms;
+            if (streaming_now || (now_ms - s_last_stream_ms > 3000)) {
+                ui->coproc.wifi.ch = (uint8_t)ch;
+                if (rssi != 0) {
+                    int last_rssi = ui->coproc.wifi.rssi;
+                    ui->coproc.wifi.rssi = (int8_t)rssi;
+                    if (last_rssi != 0 && last_rssi != -95) {
+                        ui->coproc.wifi.trend_slope = (int8_t)(rssi - last_rssi);
+                    }
                 }
-            }
-            ui->coproc.wifi.tx_kbps = (uint16_t)(tx_b * 8 / 100);
-            ui->coproc.wifi.is_streaming = (tx_b > 2000) ? 1 : 0;
-            unsigned int m[6];
-            if (sscanf(mac_str, "%x:%x:%x:%x:%x:%x",
-                       &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
-                for (int k = 0; k < 6; ++k) ui->coproc.wifi.mac[k] = (uint8_t)m[k];
+                ui->coproc.wifi.tx_kbps = (uint16_t)(tx_b * 8 / 100);
+                ui->coproc.wifi.is_streaming = streaming_now ? 1 : 0;
+                unsigned int m[6];
+                if (sscanf(mac_str, "%x:%x:%x:%x:%x:%x",
+                           &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+                    for (int k = 0; k < 6; ++k) ui->coproc.wifi.mac[k] = (uint8_t)m[k];
+                }
             }
             mark_online(ui, now_ms, stats, 'B');
             return true;

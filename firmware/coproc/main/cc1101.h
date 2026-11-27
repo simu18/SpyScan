@@ -28,7 +28,7 @@ extern "C" {
 #define PIN_CC1101_GDO0 9 /* TX data in  */
 #endif
 #ifndef PIN_CC1101_GDO2
-#define PIN_CC1101_GDO2 6 /* RX data out */
+#define PIN_CC1101_GDO2 1 /* RX data out */
 #endif
 
 /* Pin definitions for ESP32-S3 DevKit */

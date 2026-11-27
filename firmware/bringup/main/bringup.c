@@ -709,6 +709,7 @@ void app_main(void)
         }
 
         if (ui_btn != UI_BTN_NONE) {
+            ui_screen_t prev_scr = s_ui.screen;
             ui_manager_handle_button(&s_ui, ui_btn);
             if (s_ui.panic_stop_pending) {
                 s_ui.panic_stop_pending = false;
@@ -716,8 +717,44 @@ void app_main(void)
                 uart_write_bytes(COPROC_UART, panic, strlen(panic));
                 printf("I,%lu,PANIC_STOP,sent\n", (unsigned long)now_ms());
             }
+            if (s_ui.screen != prev_scr) {
+                if (prev_scr == UI_SCREEN_VITALS) {
+                    const char *cmd = "vitals off\ncsi off\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (prev_scr == UI_SCREEN_BLE_SNIFFER) {
+                    const char *cmd = "ble scan off\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                }
+                if (s_ui.screen == UI_SCREEN_WIFI_RADAR || s_ui.screen == UI_SCREEN_HARVEST ||
+                    s_ui.screen == UI_SCREEN_CAPTURE || s_ui.screen == UI_SCREEN_HOSTILE_RF) {
+                    const char *cmd = "hop 300\nhunt on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (s_ui.screen == UI_SCREEN_VITALS) {
+                    const char *cmd = "csi on\nvitals on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (s_ui.screen == UI_SCREEN_BLE_SNIFFER) {
+                    const char *cmd = "ble scan on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                }
+            }
             if (s_ui.screen == UI_SCREEN_REPORT && (ui_btn & UI_BTN_SEL)) {
                 report_export_bundle(&s_ui, now_ms());
+            } else if (s_ui.screen == UI_SCREEN_HARVEST && (ui_btn & UI_BTN_SEL)) {
+                char cmd[64];
+                snprintf(cmd, sizeof(cmd), "pmkid %02x:%02x:%02x:%02x:%02x:%02x\n",
+                         s_ui.boss.cached_bssid[0], s_ui.boss.cached_bssid[1], s_ui.boss.cached_bssid[2],
+                         s_ui.boss.cached_bssid[3], s_ui.boss.cached_bssid[4], s_ui.boss.cached_bssid[5]);
+                uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+            }
+        }
+
+        /* Enable channel hopping + hunt once coprocessor link comes online */
+        {
+            static bool s_coproc_init_sent = false;
+            if (s_ui.coproc.coprocessor_online && !s_coproc_init_sent) {
+                s_coproc_init_sent = true;
+                const char *init_cmd = "hop 300\nhunt on\n";
+                uart_write_bytes(COPROC_UART, init_cmd, strlen(init_cmd));
             }
         }
 
