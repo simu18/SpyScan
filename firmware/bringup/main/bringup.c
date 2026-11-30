@@ -131,17 +131,6 @@ static void lcd_draw_be(const uint8_t *frame_be)
     }
 }
 
-static void lcd_fill(uint16_t rgb565)
-{
-    if (!s_lcd_ok) return;
-    uint16_t be = (uint16_t)((rgb565 >> 8) | (rgb565 << 8));
-    for (int y = 0, i = 0; y < H; y += STRIP_LINES, i ^= 1) {
-        xSemaphoreTake(s_lcd_done, portMAX_DELAY);
-        for (int k = 0; k < W * STRIP_LINES; ++k) s_strip[i][k] = be;
-        esp_lcd_panel_draw_bitmap(s_panel, 0, y, W, y + STRIP_LINES, s_strip[i]);
-    }
-}
-
 /* --------------------------------------------------------------- Camera */
 static esp_err_t cam_init(void)
 {
@@ -243,22 +232,6 @@ static void emit_small(int aec, char led, float thr, int px, int py)
 }
 
 /* -------------------------------------- Camera QVGA (320x240) to Portrait (240x320) */
-#ifndef CONFIG_SPYSCAN_PEER
-/* Rotate 320x240 camera frame into 240x320 display frame (upright in enclosure) */
-static void rotate_qvga_rgb565_to_portrait(const uint8_t *src_qvga, uint8_t *dst_portrait)
-{
-    const uint16_t *s = (const uint16_t *)src_qvga;
-    uint16_t *d = (uint16_t *)dst_portrait;
-    for (int cy = 0; cy < 240; ++cy) {
-        for (int cx = 0; cx < 320; ++cx) {
-            int dx = cy;
-            int dy = 319 - cx;
-            d[dy * 240 + dx] = s[cy * 320 + cx];
-        }
-    }
-}
-#endif
-
 static void rotate_qvga_to_portrait_luma(const uint8_t *src_rgb565, uint8_t *dst_luma_portrait)
 {
     for (int cy = 0; cy < 240; ++cy) {
