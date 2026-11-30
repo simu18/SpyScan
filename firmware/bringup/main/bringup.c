@@ -487,15 +487,22 @@ void app_main(void)
     leds_blink();
     printf("I,%lu,leds,blinked AXIS(GPIO%d) and OFF(GPIO%d) 3x\n", (unsigned long)now_ms(), PIN_LED_AXIS, PIN_LED_OFF);
 
+    uint8_t *diff_img = heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM);
+    uint8_t *y_on     = heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM);
+    uint8_t *y_off    = heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM);
+    configASSERT(diff_img && y_on && y_off);
+
     s_lcd_ok = (lcd_init() == ESP_OK);
     printf("I,%lu,lcd,%s\n", (unsigned long)now_ms(), s_lcd_ok ? "OK" : "FAIL");
-    if (s_lcd_ok) {   /* colour bars: you should see RED, GREEN, BLUE, WHITE */
-        const uint16_t c[4] = { 0xF800, 0x07E0, 0x001F, 0xFFFF };
-        for (int i = 0; i < 4; ++i) { lcd_fill(c[i]); vTaskDelay(pdMS_TO_TICKS(400)); }
+    ui_manager_init(&s_ui);
+    if (s_lcd_ok) {
+        ui_manager_render(&s_ui, diff_img);
+        lcd_draw_be(diff_img);
     }
 
     esp_err_t ce = cam_init();
     s_cam_ok = (ce == ESP_OK);
+    s_ui.camera_online = s_cam_ok;
     printf("I,%lu,camera_init,%s\n", (unsigned long)now_ms(), s_cam_ok ? "OK" : esp_err_to_name(ce));
 #ifndef CONFIG_SPYSCAN_PEER
     measure_fps();
@@ -511,53 +518,12 @@ void app_main(void)
     setvbuf(stdin, NULL, _IONBF, 0);
     fcntl(fileno(stdin), F_SETFL, O_NONBLOCK);
 
-    uint8_t *diff_img = heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM);
-    uint8_t *y_on     = heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM);
-    uint8_t *y_off    = heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM);
-    configASSERT(diff_img && y_on && y_off);
-
     static const int AEC_PRESETS[] = { 300, 600, 900, 1200 };
     int aec_idx = 1;                    /* default AEC = 600 */
     bool use_off_axis = false;
     uint32_t t_emit = 0;
 
-    /* ---- Phase 1: LIVE preview for 3 s (if camera present, skipped in peer mode) ---- */
-#ifndef CONFIG_SPYSCAN_PEER
-    if (s_cam_ok) {
-        cam_auto(true, 0, 0);
-        printf("I,%lu,mode,LIVE (3 s preview)\n", (unsigned long)now_ms());
-        uint32_t t_live = now_ms();
-        while (now_ms() - t_live < 3000) {
-            buttons_poll();
-            camera_fb_t *fb = esp_camera_fb_get();
-            if (fb) {
-                if (fb->len >= 320 * 240 * 2) {
-                    rotate_qvga_rgb565_to_portrait(fb->buf, diff_img);
-                    lcd_draw_be(diff_img);
-                    if (now_ms() - t_emit > 300) {          /* stream luma to laptop */
-                        for (int by = 0; by < DSH; ++by)
-                            for (int bx = 0; bx < DSW; ++bx) {
-                                int mx = 0;
-                                for (int yy = 0; yy < DSBY; ++yy)
-                                    for (int xx = 0; xx < DSBX; ++xx) {
-                                        int v = lum(diff_img + 2 * ((by * DSBY + yy) * W + (bx * DSBX + xx)));
-                                        if (v > mx) mx = v;
-                                    }
-                                s_small[by * DSW + bx] = (uint8_t)mx;
-                            }
-                        emit_small(0, 'L', 0, 0, 0);
-                        t_emit = now_ms();
-                    }
-                }
-                esp_camera_fb_return(fb);
-            }
-        }
-    }
-#endif
-
     /* ---- Phase 2: Multi-Modal Detection Engine & UI Manager ---- */
-    ui_manager_init(&s_ui);
-    s_ui.screen = UI_SCREEN_MENU;
 
     /* Inter-Board UART to DevKit RF Coprocessor (GPIO 44 RX, GPIO 43 TX) */
     uart_config_t coproc_uart_cfg = {
