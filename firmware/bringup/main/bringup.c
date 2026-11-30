@@ -783,6 +783,13 @@ void app_main(void)
 #endif
 
         /* ----------------------- SCREENS WITHOUT CAMERA: HUD GRAPHICS ----------------------- */
+        if (s_ui.screen == UI_SCREEN_SPLASH) {
+            static uint32_t s_splash_start = 0;
+            if (s_splash_start == 0) s_splash_start = now_ms();
+            if (now_ms() - s_splash_start >= 2800) {
+                s_ui.screen = UI_SCREEN_MENU;
+            }
+        }
         if (s_ui.screen != UI_SCREEN_OPTICAL && s_ui.screen != UI_SCREEN_IR_HUNTER &&
             s_ui.screen != UI_SCREEN_AUTO_FINDER) {
             gpio_set_level(PIN_LED_AXIS, 0);

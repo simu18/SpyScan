@@ -218,7 +218,7 @@ void ui_manager_init(ui_state_t *ui)
 {
     if (!ui) return;
     memset(ui, 0, sizeof(ui_state_t));
-    ui->screen = UI_SCREEN_MENU;
+    ui->screen = UI_SCREEN_SPLASH;
     ui->menu_cursor = 0;
     ui->vbat = 3.92f;
     ui->bat_pct = 85;
@@ -357,17 +357,86 @@ void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
 
 /* ------------------------------------------------------------- SCREEN RENDERERS */
 
+static void draw_circle_outline(uint8_t *fb, int cx, int cy, int r, uint16_t color)
+{
+    int x = r, y = 0, err = 1 - r;
+    while (x >= y) {
+        osd_draw_pixel(fb, cx + x, cy + y, color);
+        osd_draw_pixel(fb, cx + y, cy + x, color);
+        osd_draw_pixel(fb, cx - y, cy + x, color);
+        osd_draw_pixel(fb, cx - x, cy + y, color);
+        osd_draw_pixel(fb, cx - x, cy - y, color);
+        osd_draw_pixel(fb, cx - y, cy - x, color);
+        osd_draw_pixel(fb, cx + y, cy - x, color);
+        osd_draw_pixel(fb, cx + x, cy - y, color);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+static void draw_circle_fill(uint8_t *fb, int cx, int cy, int r, uint16_t color)
+{
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy <= r * r) {
+                osd_draw_pixel(fb, cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
 static void render_splash(ui_state_t *ui, uint8_t *fb)
 {
-    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "S0. SPYSCAN", ui->vbat, ui->bat_pct, "BOOT", OSD_COLOR_BLUE);
-    osd_printf(fb, 28, 96, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "SPYSCAN V1");
-    osd_printf(fb, 24, 128, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "DUAL-BOARD TSCM INSTRUMENT");
-    osd_printf(fb, 24, 164, ui->camera_online ? OSD_COLOR_GREEN : OSD_COLOR_RED, OSD_TRANSPARENT, 1,
-               "CAM: %s", ui->camera_online ? "READY" : "MODULE DOWN");
-    osd_printf(fb, 24, 182, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1,
-               "RF COPROC: %s", ui->coproc.coprocessor_online ? "ONLINE" : "HUNTING");
-    osd_draw_footer(fb, "ANY", "MENU", "BACK");
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+
+    /* Tactical corner brackets */
+    osd_draw_hline(fb, 8, 8, 22, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, 8, 8, 22, OSD_COLOR_CYAN);
+    osd_draw_hline(fb, OSD_WIDTH - 30, 8, 22, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, OSD_WIDTH - 9, 8, 22, OSD_COLOR_CYAN);
+    osd_draw_hline(fb, 8, OSD_HEIGHT - 9, 22, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, 8, OSD_HEIGHT - 30, 22, OSD_COLOR_CYAN);
+    osd_draw_hline(fb, OSD_WIDTH - 30, OSD_HEIGHT - 9, 22, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, OSD_WIDTH - 9, OSD_HEIGHT - 30, 22, OSD_COLOR_CYAN);
+
+    /* SpyScan Radar-Eye Logo centered at (120, 96) */
+    const int cx = 120, cy = 96;
+    draw_circle_outline(fb, cx, cy, 46, OSD_COLOR_MIDGRAY);
+    draw_circle_outline(fb, cx, cy, 44, OSD_COLOR_CYAN);
+    draw_circle_outline(fb, cx, cy, 26, OSD_COLOR_GREEN);
+    draw_circle_fill(fb, cx, cy, 11, OSD_COLOR_RED);
+    draw_circle_fill(fb, cx + 4, cy - 4, 3, OSD_COLOR_WHITE); /* Specular lens glint */
+
+    /* Crosshair ticks */
+    osd_draw_hline(fb, cx - 56, cy, 16, OSD_COLOR_CYAN);
+    osd_draw_hline(fb, cx + 40, cy, 16, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, cx, cy - 56, 16, OSD_COLOR_CYAN);
+    osd_draw_vline(fb, cx, cy + 40, 16, OSD_COLOR_CYAN);
+
+    /* Brand Title */
+    osd_printf(fb, 57, 160, OSD_COLOR_WHITE, OSD_TRANSPARENT, 3, "SPYSCAN");
+    osd_printf(fb, 34, 192, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1, "COUNTER-SURVEILLANCE V1.0");
+
+    /* Boot Progress Bar (0..100% over 2.5 s) */
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    float pct = (float)now_ms / 60.0f; /* ramps up cleanly during boot */
+    if (pct > 100.0f) pct = 100.0f;
+    osd_draw_progress_bar(fb, 28, 214, OSD_WIDTH - 56, 10, pct, 0.0f, 100.0f,
+                          OSD_COLOR_GREEN, OSD_COLOR_DARKGRAY);
+
+    /* Subsystem Status */
+    osd_printf(fb, 34, 238, ui->camera_online ? OSD_COLOR_GREEN : OSD_COLOR_RED, OSD_TRANSPARENT, 1,
+               "OPTICAL : %s", ui->camera_online ? "OV3660 READY" : "MODULE DOWN");
+    osd_printf(fb, 34, 254, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_ORANGE, OSD_TRANSPARENT, 1,
+               "RF LINK : %s", ui->coproc.coprocessor_online ? "COPROC ONLINE" : "LINKING...");
+    osd_printf(fb, 34, 270, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "PSRAM   : 8 MB OCTAL");
+
+    osd_printf(fb, 56, 294, OSD_COLOR_MIDGRAY, OSD_TRANSPARENT, 1, "PRESS ANY KEY TO SKIP");
 }
 
 static void render_menu(ui_state_t *ui, uint8_t *fb)
