@@ -87,6 +87,10 @@ void fp_note_frame(const uint8_t *sta, uint16_t len, uint32_t t) {
   if (len < FP_BIG)
     return;
 
+  if (s->last_big == 0) {
+    s->last_big = t;
+    return;
+  }
   uint32_t iv = t - s->last_big;
   s->last_big = t;
   if (iv < FP_MIN_IV || iv > FP_MAX_IV)

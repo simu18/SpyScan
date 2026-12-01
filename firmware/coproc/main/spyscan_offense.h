@@ -12,6 +12,11 @@ atk_state_t off_state(void);
 void off_kick(const uint8_t *bssid, const uint8_t *sta_or_null, uint16_t count,
               uint8_t reason);
 void off_beacon(uint16_t rounds);
+void off_party(uint16_t rounds);
+void off_steg_ssid(const char *msg, uint16_t rounds);
+void off_holdoff_start(const uint8_t *bssid);
+void off_holdoff_stop(void);
+void off_holdoff_tick(uint32_t now_ms);
 
 /* Pause the channel hopper while a burst owns the radio. */
 void off_hop_hold(bool hold);

@@ -296,13 +296,15 @@ static bool s_peer_bt_up = false;
 static volatile bool s_peer_saw_apple = false;
 static volatile bool s_peer_saw_findmy = false;
 static volatile bool s_peer_ble_scanning = false;
+static uint32_t s_findmy_keys[32];
+static volatile int s_findmy_key_cnt = 0;
 static uint16_t s_gatts_svc_handle = 0;
 
 static void peer_ble_gap_cb(esp_gap_ble_cb_event_t event,
                             esp_ble_gap_cb_param_t *param) {
   if (event == ESP_GAP_BLE_SET_EXT_SCAN_PARAMS_COMPLETE_EVT &&
       s_peer_ble_scanning) {
-    esp_ble_gap_start_ext_scan(5, 0);
+    esp_ble_gap_start_ext_scan(0, 0);
   } else if (event == ESP_GAP_BLE_EXT_ADV_REPORT_EVT &&
              s_peer_ble_scanning) {
     const uint8_t *d = param->ext_adv_report.params.adv_data;
@@ -314,8 +316,21 @@ static void peer_ble_gap_cb(esp_gap_ble_cb_event_t event,
       if (d[i + 1] == 0xFF && flen >= 4 && d[i + 2] == 0x4C &&
           d[i + 3] == 0x00) {
         s_peer_saw_apple = true;
-        if (flen >= 5 && d[i + 4] == 0x12)
+        if (flen >= 5 && d[i + 4] == 0x12) {
           s_peer_saw_findmy = true;
+          if (flen >= 11 && s_findmy_key_cnt < 32) {
+            uint32_t k = ((uint32_t)d[i + 7] << 24) |
+                         ((uint32_t)d[i + 8] << 16) |
+                         ((uint32_t)d[i + 9] << 8) | (uint32_t)d[i + 10];
+            bool seen = false;
+            for (int j = 0; j < s_findmy_key_cnt; j++) {
+              if (s_findmy_keys[j] == k) { seen = true; break; }
+            }
+            if (!seen) {
+              s_findmy_keys[s_findmy_key_cnt++] = k;
+            }
+          }
+        }
       }
       i += 1 + flen;
     }
@@ -540,6 +555,42 @@ bool peer_handle_command(const char *line) {
     esp_ble_gap_stop_ext_scan();
     printf("PG,%lu,ble_scan,apple=%d,findmy=%d\n", (unsigned long)peer_now_ms(),
            s_peer_saw_apple ? 1 : 0, s_peer_saw_findmy ? 1 : 0);
+  } else if (strncmp(cmd, "ble findmy_count ", 17) == 0) {
+    peer_ble_ensure();
+    int ms = atoi(cmd + 17);
+    if (ms < 1000) ms = 5000;
+    s_peer_saw_apple = false;
+    s_peer_saw_findmy = false;
+    s_findmy_key_cnt = 0;
+    s_peer_ble_scanning = true;
+    static esp_ble_ext_scan_params_t sp = {
+        .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
+        .filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
+        .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
+        .cfg_mask = ESP_BLE_GAP_EXT_SCAN_CFG_UNCODE_MASK,
+        .uncoded_cfg = {.scan_type = BLE_SCAN_TYPE_PASSIVE,
+                        .scan_interval = 0x50,
+                        .scan_window = 0x30},
+    };
+    esp_ble_gap_set_ext_scan_params(&sp);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    s_peer_ble_scanning = false;
+    esp_ble_gap_stop_ext_scan();
+    printf("PG,%lu,findmy_count,distinct=%d\n", (unsigned long)peer_now_ms(),
+           s_findmy_key_cnt);
+  } else if (strncmp(cmd, "mac_rotate ", 11) == 0) {
+    peer_ble_ensure();
+    int n = atoi(cmd + 11);
+    if (n < 3) n = 6;
+    static const uint8_t p[7] = {0x02, 0x01, 0x06, 0x03, 0x09, 'M', 'G'};
+    for (int i = 0; i < n; i++) {
+      uint8_t rmac[6] = {0xC0, 0x47, 0x48, 0x54, (uint8_t)(i >> 8), (uint8_t)(i + 1)};
+      peer_ble_ext_adv_send(p, sizeof(p), false, rmac);
+      vTaskDelay(pdMS_TO_TICKS(150));
+      esp_ble_gap_ext_adv_stop(1, &(uint8_t){0});
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    printf("PG,%lu,mac_rotate,%d,ok\n", (unsigned long)peer_now_ms(), n);
   } else if (strncmp(cmd, "ble churn ", 10) == 0) {
     peer_ble_ensure();
     int n = atoi(cmd + 10);

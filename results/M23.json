@@ -1,5 +1,5 @@
 {
   "test_id": "M23",
   "status": "PASS",
-  "detail": "SE,M23,PASS,F,12791,00:00:00:00:00:00,02:53:50:59:00:02,799,gop_stream,score=99,iv=799;F,17709,1c:db:d4:45:88:1d,02:53:50:59:00:02,4047,NO_RESPONSE_CSA"
+  "detail": "SE,M23,PASS,F,8692,00:00:00:00:00:00,02:53:50:59:00:02,800,gop_stream,score=95,iv=800;F,15434,1c:db:d4:45:88:1d,02:53:50:59:00:02,4233,NO_RESPONSE_CSA"
 }

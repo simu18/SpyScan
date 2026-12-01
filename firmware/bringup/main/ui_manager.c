@@ -24,7 +24,8 @@ static const char *s_menu_labels[UI_SCREEN_COUNT - 2] = {
     "12. HOSTILE RF DETECTOR",
     "13. REPORT & EXPORT",
     "14. BLE COVERT SNIFFER",
-    "15. SYSTEM DIAGNOSTICS"
+    "15. SYSTEM DIAGNOSTICS",
+    "16. SPICY SET (17 OPS)"
 };
 
 #define OSD_COLOR_BLUE 0x001F
@@ -252,6 +253,7 @@ void ui_manager_init(ui_state_t *ui)
     ui->coproc.challenge.surge_ratio_x100 = 267;
     ui->coproc.challenge.p_val_x1000 = 31;
     ui->coproc.challenge.is_proven = 1;
+    ui->spicy_exec_idx = -1;
 }
 
 void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
@@ -349,6 +351,13 @@ void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
                     else ui->coproc.subghz.freq_khz = 433920;
                 }
                 break;
+            case UI_SCREEN_SPICY:
+                if (btn_mask & UI_BTN_UP) {
+                    ui->spicy_cursor = (ui->spicy_cursor + 1) % 17;
+                } else if (btn_mask & UI_BTN_SEL) {
+                    ui->spicy_exec_idx = ui->spicy_cursor;
+                }
+                break;
             default:
                 break;
         }
@@ -418,13 +427,16 @@ static void render_splash(ui_state_t *ui, uint8_t *fb)
     osd_draw_vline(fb, cx, cy - 56, 16, OSD_COLOR_CYAN);
     osd_draw_vline(fb, cx, cy + 40, 16, OSD_COLOR_CYAN);
 
-    /* Brand Title */
-    osd_printf(fb, 57, 160, OSD_COLOR_WHITE, OSD_TRANSPARENT, 3, "SPYSCAN");
-    osd_printf(fb, 34, 192, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1, "COUNTER-SURVEILLANCE V1.0");
-
-    /* Boot Progress Bar (0..100% over 2.5 s) */
+    /* Brand Title + ARM 4s Countdown */
+    osd_printf(fb, 57, 156, OSD_COLOR_WHITE, OSD_TRANSPARENT, 3, "SPYSCAN");
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    float pct = (float)now_ms / 60.0f; /* ramps up cleanly during boot */
+    int rem_s = 4 - (int)(now_ms / 1000);
+    if (rem_s < 0) rem_s = 0;
+    osd_printf(fb, 34, 188, OSD_COLOR_RED, OSD_TRANSPARENT, 1,
+               "ARMING %ds  [MODE: AGGRESSIVE]", rem_s);
+
+    /* Boot Progress Bar (0..100% over 4.0 s) */
+    float pct = (float)now_ms / 40.0f;
     if (pct > 100.0f) pct = 100.0f;
     osd_draw_progress_bar(fb, 28, 214, OSD_WIDTH - 56, 10, pct, 0.0f, 100.0f,
                           OSD_COLOR_GREEN, OSD_COLOR_DARKGRAY);
@@ -988,6 +1000,57 @@ static void render_auto_finder(ui_state_t *ui, uint8_t *fb)
     osd_draw_footer(fb, "RESET", "REPORT", "MENU");
 }
 
+static const char *const s_spicy_names[17] = {
+    "ARM",              "PHONE PARTY",      "TAG STORM",
+    "ROOM KILL",        "STEG SSID",        "ILLUMINATOR KILL",
+    "X-RAY",            "HOLD-OFF",         "HIDE & SEEK",
+    "HOLD THE LINE",    "HOT/COLD TAG",     "LED TEXT",
+    "DISCO",            "HOSTAGE",          "LIVE p",
+    "MAC GHOST",        "EVIDENCE /60",
+};
+
+static void render_spicy(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
+    osd_draw_header(fb, "SPICY SET V2", ui->vbat, ui->bat_pct,
+                    ui->aggressive_mode ? "AGGR" : "ACTV",
+                    ui->roomkill_active ? OSD_COLOR_RED : OSD_COLOR_ORANGE);
+
+    if (ui->roomkill_active) {
+        osd_fill_rect(fb, 8, 22, OSD_WIDTH - 16, 22, OSD_COLOR_RED);
+        osd_printf(fb, 34, 29, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "YOU'RE WELCOME");
+    } else {
+        osd_printf(fb, 10, 24, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+                   "CODENAME (%d/17): %s", ui->spicy_cursor + 1,
+                   s_spicy_names[ui->spicy_cursor]);
+    }
+
+    int page_start = (ui->spicy_cursor / 6) * 6;
+    for (int row = 0; row < 6 && (page_start + row) < 17; row++) {
+        int idx = page_start + row;
+        int y = 48 + row * 30;
+        bool sel = (idx == ui->spicy_cursor);
+        osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 24,
+                      sel ? OSD_COLOR_CYAN : OSD_COLOR_DARKGRAY);
+        osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 24,
+                      sel ? OSD_COLOR_WHITE : OSD_COLOR_MIDGRAY);
+        osd_printf(fb, 14, y + 8, sel ? OSD_COLOR_BLACK : OSD_COLOR_WHITE,
+                   OSD_TRANSPARENT, 1, "%s %s", sel ? ">" : " ",
+                   s_spicy_names[idx]);
+    }
+
+    osd_fill_rect(fb, 8, 232, OSD_WIDTH - 16, 48, OSD_COLOR_DARKGRAY);
+    osd_printf(fb, 12, 238, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+               "STAT: %s", ui->spicy_status[0] ? ui->spicy_status : "READY");
+    osd_printf(fb, 12, 252, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1,
+               "XRAY:%d  p=%.3f  S=%.1f", ui->xray_dev, ui->live_p,
+               ui->live_surge);
+    osd_printf(fb, 12, 266, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1,
+               "BLE:%u cm  CAMS:%u/3", (unsigned)ui->coproc.ble.distance_cm,
+               (unsigned)ui->hide_seek_found);
+    osd_draw_footer(fb, "NEXT", "FIRE!", "MENU");
+}
+
 void ui_manager_render(ui_state_t *ui, uint8_t *fb)
 {
     if (!ui || !fb) return;
@@ -1043,6 +1106,9 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
             break;
         case UI_SCREEN_DIAGNOSTICS:
             render_diagnostics(ui, fb);
+            break;
+        case UI_SCREEN_SPICY:
+            render_spicy(ui, fb);
             break;
         default:
             render_menu(ui, fb);

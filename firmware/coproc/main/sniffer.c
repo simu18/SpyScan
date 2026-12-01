@@ -48,6 +48,8 @@
 #include <string.h>
 
 #include "cc1101.h"
+#include "sd_store.h"
+#include "sx1278.h"
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -559,6 +561,7 @@ static void agg_task(void *arg) {
       if ((int32_t)(t - next_bin) > 0)
         next_bin = t + s_bin_ms; /* fell behind */
     }
+    off_holdoff_tick(t);
     if (s_hop_ms && !off_suppressed() && (int32_t)(t - next_hop) >= 0) {
       if (off_state() == ATK_IDLE && !csi_armed()) {
         hop_ch = (hop_ch % 13) + 1;
@@ -897,6 +900,76 @@ static void cmd_task(void *arg) {
           bb[i] = (uint8_t)b[i];
         csa_herd(bb, (uint8_t)ch, (uint8_t)cnt);
       }
+    } else if (strncmp(line, "party", 5) == 0) {
+      int r = atoi(line + 5);
+      off_party((uint16_t)(r > 0 ? r : 1));
+    } else if (strncmp(line, "steg ", 5) == 0) {
+      off_steg_ssid(line + 5, 3);
+    } else if (strcmp(line, "tagstorm off") == 0) {
+      findmy_stop();
+      sc_out("I,%lu,tagstorm,stopped\n", (unsigned long)t);
+    } else if (strncmp(line, "tagstorm", 8) == 0) {
+      int cyc = atoi(line + 8);
+      findmy_tagstorm((uint16_t)(cyc > 0 ? cyc : 150));
+    } else if (strcmp(line, "holdoff off") == 0) {
+      off_holdoff_stop();
+    } else if (strncmp(line, "holdoff ", 8) == 0) {
+      unsigned b[6];
+      if (sscanf(line + 8, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3],
+                 &b[4], &b[5]) == 6) {
+        uint8_t bb[6];
+        for (int i = 0; i < 6; i++) bb[i] = (uint8_t)b[i];
+        off_holdoff_start(bb);
+      }
+    } else if (strcmp(line, "roomkill on") == 0) {
+      subghz_jam(true);
+      static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+      uint8_t prev_ch = s_channel;
+      for (uint8_t ch = 1; ch <= 13; ch++) {
+        esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+        off_kick(bcast, NULL, 8, 0x07);
+        vTaskDelay(pdMS_TO_TICKS(10));
+      }
+      esp_wifi_set_channel(prev_ch, WIFI_SECOND_CHAN_NONE);
+      sc_out("I,%lu,roomkill,on,jam=1,ch=1..13\n", (unsigned long)t);
+    } else if (strcmp(line, "roomkill off") == 0) {
+      subghz_jam(false);
+      off_stop();
+      sc_out("I,%lu,roomkill,off\n", (unsigned long)t);
+    } else if (strcmp(line, "xray") == 0) {
+      int ch_cnt[14] = {0};
+      int total = 0;
+      for (int i = 0; i < MAX_DEV; ++i) {
+        if (s_dev[i].used && (t - s_dev[i].last_seen_ms < 15000)) {
+          total++;
+          if (s_dev[i].ch >= 1 && s_dev[i].ch <= 13) ch_cnt[s_dev[i].ch]++;
+        }
+      }
+      sc_out("I,%lu,xray,dev=%d,ch1=%d,ch6=%d,ch11=%d\n", (unsigned long)t,
+             total, ch_cnt[1], ch_cnt[6], ch_cnt[11]);
+    } else if (strcmp(line, "macghost") == 0) {
+      int total = 0, best = -127;
+      for (int i = 0; i < MAX_DEV; ++i) {
+        if (s_dev[i].used && (t - s_dev[i].last_seen_ms < 15000)) {
+          total++;
+          int r = s_dev[i].rssi_n ? (int)(s_dev[i].rssi_sum / s_dev[i].rssi_n) : -80;
+          if (r > best && r < 0) best = r;
+        }
+      }
+      sc_out("I,%lu,macghost,tracked=%d,best_rssi=%d\n", (unsigned long)t,
+             total, best);
+    } else if (strcmp(line, "evidence") == 0) {
+      sd_store_write_bundle("{\"mode\":\"EVIDENCE_60\"}");
+    } else if (strncmp(line, "sd log ", 7) == 0) {
+      sd_store_append("LOG", line + 7);
+      sc_out("I,%lu,sd_log,seq=%lu\n", (unsigned long)t,
+             (unsigned long)sd_store_seq());
+    } else if (strcmp(line, "sx1278 sweep") == 0) {
+      int peak_rssi = -127;
+      uint32_t peak_freq = 0;
+      int n = sx1278_sweep(433000000, 100000, 20, &peak_rssi, &peak_freq);
+      sc_out("I,%lu,sx1278_sweep,steps=%d,peak_khz=%lu,rssi=%d\n",
+             (unsigned long)t, n, (unsigned long)(peak_freq / 1000), peak_rssi);
     } else if (strncmp(line, "txpower ", 8) == 0) {
       int p = atoi(line + 8);
       if (p >= 8 && p <= 84)
@@ -1095,6 +1168,14 @@ void app_main(void) {
     sc_out("I,%lu,cc1101,NOT_DETECTED,pins=CSN:%d,MOSI:%d,SCK:%d,MISO:%d\n",
         (unsigned long)now_ms(), PIN_CC1101_CSN, PIN_CC1101_MOSI,
         PIN_CC1101_SCK, PIN_CC1101_MISO);
+  }
+  sd_store_init();
+  if (sx1278_init()) {
+    sc_out("I,%lu,sx1278,OK,version=0x%02x\n", (unsigned long)now_ms(),
+           sx1278_version());
+  } else {
+    sc_out("I,%lu,sx1278,NOT_DETECTED,ver=0x%02x\n", (unsigned long)now_ms(),
+           sx1278_version());
   }
   xTaskCreatePinnedToCore(subghz_task, "subghz", 3072, NULL, 3, NULL, 1);
 

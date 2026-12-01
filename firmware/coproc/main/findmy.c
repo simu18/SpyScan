@@ -73,7 +73,40 @@ void findmy_broadcast(uint8_t rounds) {
          rounds);
 }
 
+static volatile bool s_tagstorm_on = false;
+
 void findmy_stop(void) {
+  s_tagstorm_on = false;
   uint8_t inst = 0;
   esp_ble_gap_ext_adv_stop(1, &inst);
+}
+
+static void tagstorm_task(void *arg) {
+  uint16_t cycles = (uint16_t)(uintptr_t)arg;
+  uint16_t done = 0;
+  for (uint16_t c = 0; c < cycles && s_tagstorm_on; c++) {
+    findmy_broadcast(1);
+    done++;
+    sc_out("X,%lu,tagstorm,%u,%02x%02x%02x%02x\n",
+           (unsigned long)(esp_timer_get_time() / 1000), (unsigned)done,
+           s_findmy_pubkey[0], s_findmy_pubkey[1], s_findmy_pubkey[2],
+           s_findmy_pubkey[3]);
+    vTaskDelay(pdMS_TO_TICKS(300)); /* ~400 ms total cycle incl. broadcast */
+  }
+  findmy_stop();
+  s_tagstorm_on = false;
+  sc_out("X,%lu,tagstorm,done,%u\n",
+         (unsigned long)(esp_timer_get_time() / 1000), (unsigned)done);
+  vTaskDelete(NULL);
+}
+
+void findmy_tagstorm(uint16_t cycles) {
+  if (!cycles) cycles = 150; /* 60 s @ 400 ms */
+  if (s_tagstorm_on) {
+    s_tagstorm_on = false;
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  s_tagstorm_on = true;
+  xTaskCreate(tagstorm_task, "tagstorm", 3072, (void *)(uintptr_t)cycles, 3,
+              NULL);
 }

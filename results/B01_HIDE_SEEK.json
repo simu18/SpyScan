@@ -1,0 +1,5 @@
+{
+  "test_id": "B01_HIDE_SEEK",
+  "status": "PASS",
+  "detail": "SE,B01_HIDE_SEEK,PASS,I,14707,opt_m01,found=1,area=259,circ=1.00;I,14873,opt_m03,range_cm=200.0"
+}

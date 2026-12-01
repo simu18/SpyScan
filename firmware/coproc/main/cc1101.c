@@ -5,6 +5,7 @@
  */
 
 #include "cc1101.h"
+#include "spi_bus.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
@@ -55,37 +56,45 @@ static uint8_t spi_transfer_byte(uint8_t data) {
 }
 
 uint8_t cc1101_strobe(uint8_t cmd) {
+  if (!spy_spi_lock(50)) return 0xFF;
   cs_select();
   wait_miso_low();
   uint8_t status = spi_transfer_byte(cmd);
   cs_deselect();
+  spy_spi_unlock();
   return status;
 }
 
 void cc1101_write_reg(uint8_t addr, uint8_t val) {
+  if (!spy_spi_lock(50)) return;
   cs_select();
   wait_miso_low();
   spi_transfer_byte(addr & 0x3F);
   spi_transfer_byte(val);
   cs_deselect();
+  spy_spi_unlock();
 }
 
 uint8_t cc1101_read_reg(uint8_t addr) {
+  if (!spy_spi_lock(50)) return 0xFF;
   cs_select();
   wait_miso_low();
   spi_transfer_byte(addr | 0x80);
   uint8_t val = spi_transfer_byte(0x00);
   cs_deselect();
+  spy_spi_unlock();
   return val;
 }
 
 uint8_t cc1101_read_status(uint8_t addr) {
+  if (!spy_spi_lock(50)) return 0xFF;
   cs_select();
   wait_miso_low();
   spi_transfer_byte(addr |
                     0xC0); /* Burst bit must be set to read status regs */
   uint8_t val = spi_transfer_byte(0x00);
   cs_deselect();
+  spy_spi_unlock();
   return val;
 }
 
@@ -173,16 +182,9 @@ bool cc1101_init(void) {
                             .intr_type = GPIO_INTR_DISABLE};
   gpio_config(&miso_cfg);
 
-  /* 3. Initialize SPI bus */
-  spi_bus_config_t buscfg = {.miso_io_num = PIN_CC1101_MISO,
-                             .mosi_io_num = PIN_CC1101_MOSI,
-                             .sclk_io_num = PIN_CC1101_SCK,
-                             .quadwp_io_num = -1,
-                             .quadhd_io_num = -1,
-                             .max_transfer_sz = 32};
-
-  esp_err_t ret = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
-  if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+  /* 3. Initialize shared SPI bus */
+  esp_err_t ret = spy_spi_bus_init();
+  if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Failed to initialize SPI bus: %s", esp_err_to_name(ret));
     return false;
   }

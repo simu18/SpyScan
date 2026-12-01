@@ -1,1 +1,1 @@
-{"t_ms":9076,"optical":{"locked":1,"range_cm":120.0,"peak":220},"wifi":{"ch":6,"rssi":-48,"ftm_cm":0},"subghz":{"freq_khz":433920,"rssi":-42},"ble":{"tags":1,"dist_cm":120},"ir":{"class":"idle","freq":0},"hostile":{"score":0,"flagged":0}}
+{"t_ms":9522,"optical":{"locked":1,"range_cm":120.0,"peak":220},"wifi":{"ch":6,"rssi":-48,"ftm_cm":0},"subghz":{"freq_khz":433920,"rssi":-42},"ble":{"tags":1,"dist_cm":120},"ir":{"class":"idle","freq":0},"hostile":{"score":0,"flagged":0}}

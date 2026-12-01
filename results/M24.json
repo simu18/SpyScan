@@ -1,5 +1,5 @@
 {
   "test_id": "M24",
   "status": "PASS",
-  "detail": "SE,M24,PASS,Y,29987,csa,2,10;F,29787,1c:db:d4:45:88:1d,02:53:50:59:00:02,4029,NO_RESPONSE_CSA"
+  "detail": "SE,M24,PASS,Y,29214,csa,2,10;F,29014,1c:db:d4:45:88:1d,02:53:50:59:00:02,4031,NO_RESPONSE_CSA"
 }

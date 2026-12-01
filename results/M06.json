@@ -1,5 +1,5 @@
 {
   "test_id": "M06",
   "status": "SKIP",
-  "detail": "owner=firmware,test_id=M06,measured=I,2307,m06_strobe,freq=100000,phase=12.5,err_cm=150000.0,reason=OV3660_rolling_shutter_cannot_resolve_30cm_at_100kHz,unblock=phase_locked_HF_illuminator_or_ToF_sensor"
+  "detail": "owner=firmware,test_id=M06,measured=I,2310,m06_strobe,freq=100000,phase=12.5,err_cm=150000.0,reason=OV3660_rolling_shutter_cannot_resolve_30cm_at_100kHz,unblock=phase_locked_HF_illuminator_or_ToF_sensor"
 }

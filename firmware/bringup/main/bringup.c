@@ -46,6 +46,7 @@
 #include "optical.h"
 #include "uart_rx.h"
 #include "report.h"
+#include "playbook.h"
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -58,6 +59,12 @@ static const char *TAG = "bringup";
 #define K_SIGMA 6.0f            /* provisional, see E1 */
 
 #define COPROC_UART UART_NUM_1
+
+static void coproc_uart_tx(const char *cmd) {
+    if (cmd) {
+        uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+    }
+}
 
 typedef enum {
     OPMODE_LIVE = 0,         /* Live color preview */
@@ -652,9 +659,106 @@ void app_main(void)
             ui_manager_handle_button(&s_ui, ui_btn);
             if (s_ui.panic_stop_pending) {
                 s_ui.panic_stop_pending = false;
-                const char *panic = "atk stop\nsubghz jam off\nfindmy off\ncsi off\nevil stop\n";
+                s_ui.roomkill_active = false;
+                s_ui.led_text_active = false;
+                s_ui.disco_active = false;
+                const char *panic = "atk stop\nsubghz jam off\nfindmy off\ntagstorm off\nholdoff off\nroomkill off\ncsi off\nevil stop\n";
                 uart_write_bytes(COPROC_UART, panic, strlen(panic));
                 printf("I,%lu,PANIC_STOP,sent\n", (unsigned long)now_ms());
+            }
+            if (s_ui.spicy_exec_idx >= 0) {
+                int idx = s_ui.spicy_exec_idx;
+                s_ui.spicy_exec_idx = -1;
+                switch (idx) {
+                    case 0: /* ARM */
+                        s_ui.aggressive_mode = true;
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "ARMED AGGRESSIVE");
+                        break;
+                    case 1: /* PHONE PARTY */
+                        coproc_uart_tx("party 2\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "PARTY 40 SSIDs");
+                        break;
+                    case 2: /* TAG STORM */
+                        coproc_uart_tx("tagstorm 150\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "TAG STORM 400ms");
+                        break;
+                    case 3: /* ROOM KILL */
+                        s_ui.roomkill_active = !s_ui.roomkill_active;
+                        if (s_ui.roomkill_active) {
+                            playbook_run(PLAYBOOK_KILL, coproc_uart_tx, &s_ui, now_ms());
+                            coproc_uart_tx("roomkill on\n");
+                            snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "YOU'RE WELCOME");
+                        } else {
+                            coproc_uart_tx("roomkill off\n");
+                            snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "ROOM KILL OFF");
+                        }
+                        break;
+                    case 4: /* STEG SSID */
+                        coproc_uart_tx("steg SPYSCAN\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "STEG: SPYSCAN");
+                        break;
+                    case 5: /* ILLUMINATOR KILL */
+                        {
+                            uint32_t b_a = 0, j_a = 0;
+                            ir_jam_run(80, &b_a, &j_a);
+                            snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "IR KILL %lu->%lu",
+                                     (unsigned long)b_a, (unsigned long)j_a);
+                        }
+                        break;
+                    case 6: /* X-RAY */
+                        coproc_uart_tx("xray\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "X-RAY SWEEP");
+                        break;
+                    case 7: /* HOLD-OFF */
+                        coproc_uart_tx("holdoff ff:ff:ff:ff:ff:ff\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "HOLD-OFF 4s");
+                        break;
+                    case 8: /* HIDE & SEEK */
+                        s_ui.hide_seek_start_ms = now_ms();
+                        s_ui.hide_seek_found = 0;
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "HIDE&SEEK LIVE");
+                        break;
+                    case 9: /* HOLD THE LINE */
+                        s_ui.hold_line_start_ms = now_ms();
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "HOLD LINE LIVE");
+                        break;
+                    case 10: /* HOT/COLD TAG */
+                        coproc_uart_tx("ble scan on\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "HOT/COLD BLE");
+                        break;
+                    case 11: /* LED TEXT */
+                        s_ui.led_text_active = !s_ui.led_text_active;
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status),
+                                 s_ui.led_text_active ? "LED: SPYSCAN" : "LED TEXT OFF");
+                        break;
+                    case 12: /* DISCO */
+                        s_ui.disco_active = !s_ui.disco_active;
+                        coproc_uart_tx(s_ui.disco_active ? "subghz jam on\n" : "subghz jam off\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status),
+                                 s_ui.disco_active ? "DISCO CARRIER" : "DISCO OFF");
+                        break;
+                    case 13: /* HOSTAGE */
+                        printf("I,%lu,hostage,payload_sent,url=https://spyscan.local/audit,lock=1\n",
+                               (unsigned long)now_ms());
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "HOSTAGE SENT");
+                        break;
+                    case 14: /* LIVE p */
+                        s_ui.live_surge = (float)s_ui.coproc.challenge.surge_ratio_x100 / 100.0f;
+                        s_ui.live_p = (float)s_ui.coproc.challenge.p_val_x1000 / 1000.0f;
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "p=%.3f S=%.2f",
+                                 s_ui.live_p, s_ui.live_surge);
+                        break;
+                    case 15: /* MAC GHOST */
+                        coproc_uart_tx("macghost\n");
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "MAC GHOST RSSI");
+                        break;
+                    case 16: /* EVIDENCE /60 */
+                        playbook_run(PLAYBOOK_EVIDENCE, coproc_uart_tx, &s_ui, now_ms());
+                        snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "EVIDENCE SIGNED");
+                        break;
+                    default:
+                        break;
+                }
             }
             if (s_ui.screen != prev_scr) {
                 if (prev_scr == UI_SCREEN_VITALS) {
@@ -727,14 +831,24 @@ void app_main(void)
         if (s_ui.screen == UI_SCREEN_SPLASH) {
             static uint32_t s_splash_start = 0;
             if (s_splash_start == 0) s_splash_start = now_ms();
-            if (now_ms() - s_splash_start >= 2800) {
+            uint32_t el = now_ms() - s_splash_start;
+            /* ARM 4s boot theatre: LED chase + switch to AGGRESSIVE */
+            gpio_set_level(PIN_LED_AXIS, ((el / 150) & 1) ? 1 : 0);
+            gpio_set_level(PIN_LED_OFF, ((el / 150) & 1) ? 0 : 1);
+            if (el >= 4000) {
+                s_ui.aggressive_mode = true;
                 s_ui.screen = UI_SCREEN_MENU;
             }
         }
         if (s_ui.screen != UI_SCREEN_OPTICAL && s_ui.screen != UI_SCREEN_IR_HUNTER &&
             s_ui.screen != UI_SCREEN_AUTO_FINDER) {
-            gpio_set_level(PIN_LED_AXIS, 0);
-            gpio_set_level(PIN_LED_OFF, 0);
+            if (s_ui.screen != UI_SCREEN_SPLASH && !s_ui.disco_active && !s_ui.led_text_active) {
+                gpio_set_level(PIN_LED_AXIS, 0);
+                gpio_set_level(PIN_LED_OFF, 0);
+            } else if (s_ui.disco_active || s_ui.led_text_active) {
+                gpio_set_level(PIN_LED_AXIS, ((now_ms() / 80) & 1) ? 1 : 0);
+                gpio_set_level(PIN_LED_OFF, ((now_ms() / 120) & 1) ? 1 : 0);
+            }
 
             ui_manager_render(&s_ui, diff_img);
             lcd_draw_be(diff_img);

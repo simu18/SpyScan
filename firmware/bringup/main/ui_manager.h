@@ -33,6 +33,7 @@ typedef enum {
     UI_SCREEN_REPORT,           /* S13: Report & EXPORT Bundle */
     UI_SCREEN_BLE_SNIFFER,      /* BLE Covert Bug Hunter */
     UI_SCREEN_DIAGNOSTICS,      /* System Telemetry & Battery */
+    UI_SCREEN_SPICY,            /* Phase 2: 17 Spicy Set Codenames */
     UI_SCREEN_COUNT
 } ui_screen_t;
 
@@ -107,6 +108,22 @@ typedef struct {
     ui_optical_telemetry_t      optical;
     spyscan_coprocessor_state_t coproc;
     ui_boss_telemetry_t         boss;
+
+    /* Phase 2: Spicy Set state */
+    int         spicy_cursor;
+    int         spicy_exec_idx;
+    bool        aggressive_mode;
+    bool        roomkill_active;
+    bool        led_text_active;
+    bool        disco_active;
+    uint32_t    hide_seek_start_ms;
+    uint8_t     hide_seek_found;
+    uint32_t    hold_line_start_ms;
+    float       live_surge;
+    float       live_p;
+    int         xray_dev;
+    uint8_t     xray_ch[14];
+    char        spicy_status[36];
 } ui_state_t;
 
 /* Public API */

@@ -1,0 +1,5 @@
+{
+  "test_id": "D02_MAC_GHOST",
+  "status": "PASS",
+  "detail": "SE,D02_MAC_GHOST,PASS,I,11844,macghost,tracked=22,best_rssi=-19"
+}

@@ -1,0 +1,5 @@
+{
+  "test_id": "S04_ROOM_KILL",
+  "status": "PASS",
+  "detail": "SE,S04_ROOM_KILL,PASS,G,11062,433920,0,jam_on;I,11062,roomkill,on,jam=1,ch=1..13;I,11106,ir_jam,err=0,base=24,jam=34,growth_pct=41"
+}
