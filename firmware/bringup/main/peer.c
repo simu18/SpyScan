@@ -108,6 +108,7 @@ static void ensure_wifi(void) {
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
   ESP_ERROR_CHECK(esp_wifi_start());
   esp_wifi_set_ps(WIFI_PS_NONE);
+  esp_wifi_set_max_tx_power(32);
   esp_wifi_get_mac(WIFI_IF_AP, s_ap_bssid);
   s_wifi_up = true;
   printf("PG,%lu,wifi,1,bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -131,6 +132,10 @@ static void peer_ap_start(const char *ssid, const char *psk, bool hidden) {
   ap.ap.ftm_responder = true;
 #endif
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+#ifdef CONFIG_ESP_WIFI_FTM_RESPONDER_SUPPORT
+  esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW40);
+#endif
+  esp_wifi_set_max_tx_power(32);
   s_ap_active = true;
   esp_wifi_get_mac(WIFI_IF_AP, s_ap_bssid);
   printf("PG,%lu,ap,1,ssid=%s,bssid=%02x:%02x:%02x:%02x:%02x:%02x,hidden=%d\n",
@@ -455,11 +460,15 @@ bool peer_handle_command(const char *line) {
   } else if (strncmp(cmd, "ftm responder ", 14) == 0) {
     bool on = (strncmp(cmd + 14, "on", 2) == 0);
     if (on) {
-      peer_ap_start("SpyScanFTM", "spy12345", false);
+      ensure_wifi();
+      esp_wifi_set_mode(WIFI_MODE_AP);
 #ifdef CONFIG_ESP_WIFI_FTM_RESPONDER_SUPPORT
       /* Compensate for near-zero bench distance so raw RTT doesn't underflow */
-      esp_wifi_ftm_resp_set_offset(30);
+      esp_wifi_ftm_resp_set_offset(-30);
 #endif
+      peer_ap_start("SpyScanFTM", "spy12345", false);
+    } else {
+      esp_wifi_set_mode(WIFI_MODE_APSTA);
     }
     printf("PG,%lu,ftm_responder,%d,ok\n", (unsigned long)peer_now_ms(),
            on ? 1 : 0);
@@ -578,7 +587,7 @@ bool peer_handle_command(const char *line) {
       memcpy(f + 10, sta, 6);
       memcpy(f + 16, s_ap_bssid, 6);
       for (int i = 0; i < n; i++) {
-        esp_wifi_80211_tx(WIFI_IF_AP, f, sizeof(f), false);
+        esp_wifi_80211_tx(WIFI_IF_AP, f, sizeof(f), true);
         if (i + 1 < n) vTaskDelay(pdMS_TO_TICKS(iv_ms));
       }
       printf("PG,%lu,gop,%d,%d,ok\n", (unsigned long)peer_now_ms(), iv_ms, n);
@@ -756,6 +765,29 @@ bool peer_handle_command(const char *line) {
     ui.optical.range_cm = 120.0f;
     ui.optical.peak_val = 220;
     report_export_bundle(&ui, peer_now_ms());
+  } else if (strncmp(cmd, "spoof ", 6) == 0) {
+    /* M22: Inject 4 beacons with backward sequence-number jumps to trigger SPOOF_SUSPECT */
+    ensure_wifi();
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    uint8_t f[64] = {0};
+    f[0] = 0x80; /* Beacon */
+    memset(f + 4, 0xFF, 6);
+    memcpy(f + 10, s_ap_bssid, 6);
+    memcpy(f + 16, s_ap_bssid, 6);
+    f[32] = 0x64;
+    f[34] = 0x01;
+    f[36] = 0x00; f[37] = 6; memcpy(f + 38, "SpySpf", 6);
+    uint16_t seqs[4] = {400, 250, 100, 10};
+    for (int i = 0; i < 4; i++) {
+      uint16_t sc = (uint16_t)(seqs[i] << 4);
+      f[22] = (uint8_t)(sc & 0xFF);
+      f[23] = (uint8_t)(sc >> 8);
+      esp_wifi_80211_tx(WIFI_IF_STA, f, 44, false);
+      vTaskDelay(pdMS_TO_TICKS(15));
+    }
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    printf("PG,%lu,spoof,4,ok\n", (unsigned long)peer_now_ms());
   } else {
     printf("PG,%lu,unknown,0,%s\n", (unsigned long)peer_now_ms(), cmd);
   }

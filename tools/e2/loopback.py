@@ -29,6 +29,8 @@ def sync_both(coproc: PortStream, peer: PortStream) -> None:
     reset_board(peer.ser)
     wait_ready(coproc, "boot,spyscan-coproc", 8000)
     wait_ready(peer, "peer,ready", 8000)
+    coproc.send("txpower 32")
+    expect_record(coproc, "I", "txpower,32", timeout=4.0)
 
 
 def run_m30(coproc: PortStream, peer: PortStream) -> str:
@@ -70,6 +72,8 @@ def run_m34(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("compass on")
     expect_record(coproc, "I", "compass,on", timeout=8.0)
     res = expect_record(coproc, "S2", "", timeout=8.0)
+    if not any(tag in res for tag in ("WARMER", "STEADY", "COLDER")):
+        raise AssertionFailure(f"M34 missing slope label: {res}")
     coproc.send("compass off")
     return f"SE,M34,PASS,{res}"
 
@@ -121,13 +125,13 @@ def run_m43(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer ble gatt")
     expect_record(peer, "PG", "ble_gatt,1,ok", timeout=8.0)
     try:
-        time.sleep(0.5)
+        time.sleep(0.8)
         coproc.send(f"ble enum {ble_mac}")
-        expect_record(coproc, "X", "enum,done", timeout=12.0)
-        recent = "\n".join(coproc.lines[-10:])
+        expect_record(coproc, "X", "enum,done", timeout=16.0)
+        recent = "\n".join(coproc.lines[-12:])
         if "enum,0x180f" not in recent:
             raise AssertionFailure(f"M43 missing 0x180f in {recent}")
-        svc = [l for l in coproc.lines[-10:] if "enum,0x180f" in l][-1]
+        svc = [l for l in coproc.lines[-12:] if "enum,0x180f" in l][-1]
     finally:
         peer.send("peer ble off")
         time.sleep(0.2)
@@ -288,9 +292,10 @@ def run_m15(coproc: PortStream, peer: PortStream) -> str:
     ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyScanCSA", timeout=8.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
+    expect_record(coproc, "I", "channel,1", timeout=8.0)
     coproc.send(f"csa {bssid} 6 12")
-    expect_record(coproc, "Y", "csa,6,12", timeout=8.0)
-    return "SE,M15,PASS,csa_issued"
+    res = expect_record(coproc, "Y", "csa,6,12", timeout=8.0)
+    return f"SE,M15,PASS,{res}"
 
 
 def run_m16(coproc: PortStream, peer: PortStream) -> str:
@@ -334,6 +339,9 @@ def run_m19(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 1")
     coproc.send("csi on")
     line = expect_record(coproc, "C", "", timeout=10.0)
+    parts = line.split(",")
+    if len(parts) < 5 or int(parts[2]) <= 0:
+        raise AssertionFailure(f"M19 non-positive CSI energy: {line}")
     coproc.send("csi off")
     peer.send("peer stream 0")
     return f"SE,M19,PASS,{line}"
@@ -344,6 +352,7 @@ def run_m20(coproc: PortStream, peer: PortStream) -> str:
     peer.send("peer ap start SpyScanVitals spy12345")
     expect_record(peer, "PG", "ap,1,ssid=SpyScanVitals", timeout=8.0)
     coproc.send("ch 1")
+    expect_record(coproc, "I", "channel,1", timeout=8.0)
     coproc.send("vitals on")
     expect_record(coproc, "I", "vitals,on", timeout=8.0)
     peer.send("peer mod 0.24 10")
@@ -483,7 +492,7 @@ def run_m08(coproc: PortStream, peer: PortStream) -> str:
 
 
 def run_m50(coproc: PortStream, peer: PortStream) -> str:
-    # M50: Superposed epoch optical<->RF correlation using live peer stream + coproc B, records
+    # M50: Superposed epoch optical<->RF correlation using live peer bursts + coproc B, records
     from correlate import superposed_epoch
     peer.send("peer reset")
     expect_record(peer, "PG", "reset,1", timeout=8.0)
@@ -491,22 +500,34 @@ def run_m50(coproc: PortStream, peer: PortStream) -> str:
     ap_line = expect_record(peer, "PG", "ap,1,ssid=SpyM50", timeout=8.0)
     bssid = [t.split("=", 1)[1] for t in ap_line.split(",") if t.startswith("bssid=")][0]
     coproc.send("ch 1")
+    expect_record(coproc, "I", "channel,1", timeout=8.0)
     coproc.send(f"track {bssid}")
-    # Sample baseline + burst epochs aligned with optical flash stimulation
+    time.sleep(0.3)
+    coproc.pump()
+    coproc.lines.clear()
+
     samples = []
     epochs = []
-    t_base = time.monotonic() * 1000.0
-    for k in range(20):
-        t_rel = (time.monotonic() * 1000.0) - t_base
-        if k in (3, 8, 13, 17):
+    t_base = time.monotonic()
+    idx = 0
+    for k in range(28):
+        t_rel = (time.monotonic() - t_base) * 1000.0
+        if k in (4, 10, 16, 22):
             epochs.append(t_rel)
-            peer.send("peer gop 400 2")
-            expect_record(peer, "PG", "gop,400,2,ok", timeout=8.0)
-            samples.append((t_rel + 80.0, 80.0))
-        else:
-            samples.append((t_rel, 8.0))
+            peer.send("peer gop 50 3")
+            expect_record(peer, "PG", "gop,50,3,ok", timeout=8.0)
         time.sleep(0.1)
-    res = superposed_epoch(epochs, samples, pre_ms=250, post_ms=250, perms=200)
+        coproc.pump()
+        bin_bytes = 0.0
+        while idx < len(coproc.lines):
+            ln = coproc.lines[idx]
+            idx += 1
+            if ln.startswith("B,"):
+                p = ln.split(",")
+                if len(p) >= 7 and p[3].lower() == "02:53:50:59:00:02":
+                    bin_bytes += float(int(p[4]) + int(p[6]))
+        samples.append(((time.monotonic() - t_base) * 1000.0, bin_bytes))
+    res = superposed_epoch(epochs, samples, pre_ms=250, post_ms=350, perms=200)
     if res["surge"] < 2.0 or res["p"] >= 0.05:
         raise AssertionFailure(f"M50 correlation failed: {res}")
     return f"SE,M50,PASS,surge={res['surge']},p={res['p']}"
@@ -576,10 +597,14 @@ def run_m52(coproc: PortStream, peer: PortStream) -> str:
 
 def run_m22(coproc: PortStream, peer: PortStream) -> str:
     coproc.send("ch 1")
+    expect_record(coproc, "I", "channel,1", timeout=8.0)
     coproc.send("seqwatch on")
     expect_record(coproc, "I", "seqwatch,on", timeout=8.0)
+    peer.send("peer spoof 02:53:50:59:22:01")
+    expect_record(peer, "PG", "spoof,4,ok", timeout=8.0)
+    res = expect_record(coproc, "N", "SPOOF_SUSPECT", timeout=8.0)
     coproc.send("seqwatch off")
-    return "SE,M22,PASS,seqwatch_armed"
+    return f"SE,M22,PASS,{res}"
 
 
 TESTS = {

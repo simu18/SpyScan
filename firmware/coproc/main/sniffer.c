@@ -678,41 +678,40 @@ static void subghz_task(void *arg) {
 /* ------------------------------------------------------------------ */
 static void cmd_task(void *arg) {
   static size_t s_subghz_recorded_syms = 0;
-  char line[96];
-  char uline[96];
+  char line_buf[96];
+  char uline_buf[96];
   int n = 0, un = 0;
   uint8_t c;
   for (;;) {
-    bool got_line = false;
+    char *line = NULL;
     int input = getchar();
     if (input != EOF) {
       c = (uint8_t)input;
       if (c == '\r') {
         /* ignore */
-      } else if (c != '\n' && n < (int)sizeof line - 1) {
-        line[n++] = (char)c;
+      } else if (c != '\n' && n < (int)sizeof line_buf - 1) {
+        line_buf[n++] = (char)c;
       } else {
-        line[n] = 0;
+        line_buf[n] = 0;
         n = 0;
-        got_line = true;
+        line = line_buf;
       }
     }
-    if (!got_line) {
+    if (!line) {
       uint8_t ub = 0;
       if (uart_read_bytes(COPROC_UART, &ub, 1, 0) == 1) {
         if (ub == '\r') {
           /* ignore */
-        } else if (ub != '\n' && un < (int)sizeof uline - 1) {
-          uline[un++] = (char)ub;
+        } else if (ub != '\n' && un < (int)sizeof uline_buf - 1) {
+          uline_buf[un++] = (char)ub;
         } else {
-          uline[un] = 0;
+          uline_buf[un] = 0;
           un = 0;
-          memcpy(line, uline, sizeof(line));
-          got_line = true;
+          line = uline_buf;
         }
       }
     }
-    if (!got_line) {
+    if (!line) {
       vTaskDelay(1);
       continue;
     }
@@ -813,11 +812,12 @@ static void cmd_task(void *arg) {
       if (strncmp(line + 4, "stop", 4) == 0) {
         off_stop();
       } else if (strncmp(line + 4, "beacon ", 7) == 0) {
-        off_beacon((uint16_t)atoi(line + 11));
+        int n = atoi(line + 11);
+        off_beacon((uint16_t)(n > 0 ? n : 40));
       } else if (strncmp(line + 4, "deauth ", 7) == 0) {
         unsigned b[6], s2[6];
         char who[24];
-        int cnt = 3, rs = 0x07;
+        int cnt = 8, rs = 0x07;
         int got = sscanf(line + 11, "%x:%x:%x:%x:%x:%x %23s %d %d", &b[0],
                          &b[1], &b[2], &b[3], &b[4], &b[5], who, &cnt, &rs);
         if (got >= 7) {
@@ -897,6 +897,11 @@ static void cmd_task(void *arg) {
           bb[i] = (uint8_t)b[i];
         csa_herd(bb, (uint8_t)ch, (uint8_t)cnt);
       }
+    } else if (strncmp(line, "txpower ", 8) == 0) {
+      int p = atoi(line + 8);
+      if (p >= 8 && p <= 84)
+        esp_wifi_set_max_tx_power((int8_t)p);
+      sc_out("I,%lu,txpower,%d\n", (unsigned long)t, p);
     } else if (strncmp(line, "ftm ", 4) == 0) {
       unsigned b[6];
       int ch = 0;
@@ -1099,6 +1104,8 @@ void app_main(void) {
 
   ESP_ERROR_CHECK(ftm_begin());
   csi_vitals_init();
+  ble_up();
+  selftest_run();
 
   sc_out("I,%lu,boot,spyscan-coproc,v0.1,transport=usb-serial-jtag\n",
       (unsigned long)now_ms());

@@ -1,5 +1,5 @@
 {
   "test_id": "M41",
   "status": "PASS",
-  "detail": "SE,M41,PASS,X,31041,ble,0,run;PG,33846,ble_scan,apple=1,findmy=0"
+  "detail": "SE,M41,PASS,X,47431,ble,0,run;PG,50177,ble_scan,apple=1,findmy=0"
 }

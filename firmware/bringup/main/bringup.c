@@ -695,6 +695,7 @@ void app_main(void)
             }
         }
 
+#ifndef CONFIG_SPYSCAN_PEER
         /* Enable channel hopping + hunt once coprocessor link comes online */
         {
             static bool s_coproc_init_sent = false;
@@ -704,6 +705,7 @@ void app_main(void)
                 uart_write_bytes(COPROC_UART, init_cmd, strlen(init_cmd));
             }
         }
+#endif
 
         /* Hardware 5V IR Module Interrupt / Polling */
 #ifdef PIN_IR_RX
