@@ -45,26 +45,26 @@
 |---|---|---|---|---|
 | **1** | Digital In | `PIN_CC1101_GDO2` | Occupied | CC1101 RX data out (`ook_decode` / RMT) |
 | **2** | `SPI2` `CS` (Output) | `PIN_SD_CS` | **NEW (V2)** | microSD Card Chip Select (3.3 V, non-strapping, `<= 20 MHz`) |
+| **3** | Digital Out | `PIN_SX1278_RST` | **NEW (V2)** | SX1278 `RESET` (active-low 5 ms pulse at init) |
+| **8** | Digital In | `PIN_SX1278_DIO0` | **NEW (V2)** | SX1278 `DIO0` (`RxDone` / `TxDone` interrupt) |
 | **9** | Digital Out | `PIN_CC1101_GDO0` | Occupied | CC1101 TX data in (RMT async TX / jam) |
 | **10** | `SPI2` `CS` (Output) | `PIN_CC1101_CSN` | Occupied | CC1101 Chip Select |
 | **11** | `SPI2` `MOSI` | `SPY_SPI_MOSI` | Shared | Shared by CC1101, SX1278, microSD |
 | **12** | `SPI2` `SCK` | `SPY_SPI_SCK` | Shared | Shared by CC1101, SX1278, microSD |
 | **13** | `SPI2` `MISO` | `SPY_SPI_MISO` | Shared | Shared by CC1101, SX1278, microSD |
-| **40** | Digital In | `PIN_SX1278_DIO0` | **NEW (V2)** | SX1278 `DIO0` (`RxDone` / `TxDone` interrupt) |
-| **41** | Digital Out | `PIN_SX1278_RST` | **NEW (V2)** | SX1278 `RESET` (active-low 5 ms pulse at init) |
-| **42** | `SPI2` `CS` (Output) | `PIN_SX1278_NSS` | **NEW (V2)** | SX1278 `NSS` Chip Select |
 | **43** | `UART1` `TX` | `PIN_COPROC_TX` | Occupied | Cross-wired to Board 1 `GPIO 44` (`RX`) |
 | **44** | `UART1` `RX` | `PIN_COPROC_RX` | Occupied | Cross-wired from Board 1 `GPIO 43` (`TX`) |
+| **46** | `SPI2` `CS` (Output) | `PIN_SX1278_NSS` | **NEW (V2)** | SX1278 `NSS` Chip Select (strapping pin — see note below) |
 
-> [!NOTE]
-> All four newly assigned pins on Board 2 (`GPIO 2, 40, 41, 42`) are 3.3 V logic only and are **not** ESP32-S3 boot strapping pins (`0, 3, 45, 46`).
+> [!WARNING]
+> `GPIO 46` is an ESP32-S3 boot strapping pin (internal weak pull-down). Normal SPI flash boot (`GPIO 0 = 1`) works fine even if SX1278 `NSS` has a pull-up, **but** if `NSS` has a strong external pull-up to 3.3 V it can block manual `BOOT (GPIO 0 = 0)` download mode. Keep `GPIO 46` without a strong external pull-up (rely on the ESP32-S3 driving `NSS` HIGH in `spy_spi_bus_init()`). `GPIO 3` is also a JTAG strapping pin (safe here since USB-Serial/JTAG is default). `GPIO 2` and `GPIO 8` are non-strapping.
 
 ---
 
 ## 3. Shared `SPI2_HOST` Arbitration Rules (Mandatory)
 
 - **Bus:** `SPI2_HOST` (`MOSI=11`, `SCK=12`, `MISO=13`) on Board 2 (`coproc`).
-- **Dedicated CS Pins:** `CC1101 = GPIO 10`, `SX1278 = GPIO 42`, `microSD = GPIO 2`. `spy_spi_bus_init()` configures all three CS pins as outputs driven `HIGH` (`1`) before any SPI transaction begins.
+- **Dedicated CS Pins:** `CC1101 = GPIO 10`, `SX1278 = GPIO 46`, `microSD = GPIO 2`. `spy_spi_bus_init()` configures all three CS pins as outputs driven `HIGH` (`1`) before any SPI transaction begins.
 - **Single Mutex:** Every `cc1101`, `sx1278`, and `sd_store` SPI transaction acquires `spy_spi_lock()` / `spy_spi_unlock()`.
 - **SD Mount Guard:** `sd_store_mount()` checks `if (subghz_jamming() || s_burst_active) return ESP_ERR_INVALID_STATE;`. Never mount or write microSD during Sub-GHz jamming or RF bursts; mount strictly for capture/export (`EVIDENCE /60`) at `16 MHz` (`<= 20 MHz` limit).
 
@@ -79,9 +79,9 @@
 | `SCK` | `GPIO 12` | Shared SPI2 clock |
 | `MISO` | `GPIO 13` | Shared SPI2 MISO |
 | `MOSI` | `GPIO 11` | Shared SPI2 MOSI |
-| `NSS` | `GPIO 42` | Dedicated CS |
-| `RESET` | `GPIO 41` | Active-low hardware reset |
-| `DIO0` | `GPIO 40` | Packet / CAD interrupt |
+| `NSS` | `GPIO 46` | Dedicated CS |
+| `RESET` | `GPIO 3` | Active-low hardware reset |
+| `DIO0` | `GPIO 8` | Packet / CAD interrupt |
 | `ANT` | 433 / 868 MHz SMA | Keep `>= 15 mm` clearance from CC1101 antenna & ESP32-S3 PCB antenna |
 
 ---

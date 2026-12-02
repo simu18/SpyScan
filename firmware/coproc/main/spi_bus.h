@@ -14,9 +14,9 @@ extern "C" {
 #define SPY_SPI_MISO 13
 
 #define PIN_CC1101_CS  10
-#define PIN_SX1278_NSS 42
-#define PIN_SX1278_RST 41
-#define PIN_SX1278_DIO0 40
+#define PIN_SX1278_NSS 46
+#define PIN_SX1278_RST 3
+#define PIN_SX1278_DIO0 8
 #define PIN_SD_CS      2
 
 /** Initialize shared SPI2 bus and deselect all CS pins (CC1101, SX1278, SD). */
