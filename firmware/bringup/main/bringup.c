@@ -47,6 +47,59 @@
 #include "uart_rx.h"
 #include "report.h"
 #include "playbook.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+
+static adc_oneshot_unit_handle_t s_vbat_adc = NULL;
+static adc_cali_handle_t s_vbat_cali = NULL;
+
+static void vbat_adc_init(void) {
+    adc_oneshot_unit_init_cfg_t unit_cfg = {.unit_id = ADC_UNIT_1};
+    if (adc_oneshot_new_unit(&unit_cfg, &s_vbat_adc) != ESP_OK) return;
+    adc_oneshot_chan_cfg_t ch_cfg = {
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+        .atten = ADC_ATTEN_DB_12,
+    };
+    adc_oneshot_config_channel(s_vbat_adc, ADC_CHANNEL_0, &ch_cfg); /* GPIO 1 */
+    adc_cali_curve_fitting_config_t cal_cfg = {
+        .unit_id = ADC_UNIT_1,
+        .chan = ADC_CHANNEL_0,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    if (adc_cali_create_scheme_curve_fitting(&cal_cfg, &s_vbat_cali) != ESP_OK) {
+        s_vbat_cali = NULL;
+    }
+}
+
+static void vbat_adc_poll(ui_state_t *ui, uint32_t now) {
+    static uint32_t s_last_poll = 0;
+    if (!s_vbat_adc || (s_last_poll != 0 && now - s_last_poll < 2000)) return;
+    s_last_poll = now;
+    int sum = 0, ok = 0;
+    for (int i = 0; i < 8; i++) {
+        int raw = 0;
+        if (adc_oneshot_read(s_vbat_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
+            sum += raw;
+            ok++;
+        }
+    }
+    if (ok == 0) return;
+    int avg_raw = sum / ok;
+    int mv = 0;
+    if (s_vbat_cali && adc_cali_raw_to_voltage(s_vbat_cali, avg_raw, &mv) == ESP_OK) {
+        /* calibrated mV at GPIO 1 */
+    } else {
+        mv = (avg_raw * 3300) / 4095;
+    }
+    float vbat = ((float)mv * 2.0f) / 1000.0f; /* 100k / 100k divider */
+    ui->vbat = vbat;
+    int pct = (int)((vbat - 3.30f) / (4.20f - 3.30f) * 100.0f + 0.5f);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    ui->bat_pct = pct;
+}
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -522,10 +575,13 @@ void app_main(void)
     xTaskCreate(coproc_rx_task, "coproc_rx", 3072, NULL, 4, NULL);
 
     cam_auto(false, AEC_PRESETS[aec_idx], 8);
+    vbat_adc_init();
+    vbat_adc_poll(&s_ui, now_ms());
     peer_init();
     printf("I,%lu,mode,SPYSCAN_UI_READY,screens=8,portrait_240x320\n", (unsigned long)now_ms());
 
     for (;;) {
+        vbat_adc_poll(&s_ui, now_ms());
         int btn = buttons_poll();
         /* Non-blocking line buffer for host/peer commands ("peer ...", "ir probe", "range ...") */
         static char s_cmd_buf[128];
