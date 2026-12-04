@@ -15,10 +15,10 @@ bool findmy_keygen(void) {
   return true;
 }
 
-/* 35 bytes: AD len 0x1E, mfr, Apple, type 0x12, len 0x19, status, 28-byte X. */
+/* 35 bytes exact: 1E FF 4C 00 12 19 00 + 28 key bytes. */
 static size_t findmy_payload(uint8_t *out) {
   uint8_t *p = out;
-  *p++ = 0x22; /* 34 bytes following (1+2+1+1+1+28) */
+  *p++ = 0x1E;
   *p++ = 0xFF;
   *p++ = 0x4C;
   *p++ = 0x00;
@@ -67,7 +67,8 @@ void findmy_broadcast(uint8_t rounds) {
       .duration = 0,
       .max_events = 0,
   };
-  esp_ble_gap_ext_adv_start(1, &ext_adv);
+  esp_err_t ae = esp_ble_gap_ext_adv_start(1, &ext_adv);
+  sc_tx_log("findmy", (int)ae);
 
   sc_out("X,%lu,findmy,%u,live\n", (unsigned long)(esp_timer_get_time() / 1000),
          rounds);
@@ -84,7 +85,7 @@ void findmy_stop(void) {
 static void tagstorm_task(void *arg) {
   uint16_t cycles = (uint16_t)(uintptr_t)arg;
   uint16_t done = 0;
-  for (uint16_t c = 0; c < cycles && s_tagstorm_on; c++) {
+  for (uint16_t c = 0; (cycles == 0 || c < cycles) && s_tagstorm_on; c++) {
     findmy_broadcast(1);
     done++;
     sc_out("X,%lu,tagstorm,%u,%02x%02x%02x%02x\n",
@@ -101,7 +102,7 @@ static void tagstorm_task(void *arg) {
 }
 
 void findmy_tagstorm(uint16_t cycles) {
-  if (!cycles) cycles = 150; /* 60 s @ 400 ms */
+  /* cycles == 0 means run continuously until findmy_stop() */
   if (s_tagstorm_on) {
     s_tagstorm_on = false;
     vTaskDelay(pdMS_TO_TICKS(50));

@@ -234,7 +234,83 @@ static void peer_stream_set(int kbps) {
 static volatile bool s_ie_found = false;
 static char s_ie_ssid[33] = {0};
 
+#define WIT_CAP 128
+#define WIT_WIN_MS 10000U
+typedef enum {
+  WIT_BEACON = 0,
+  WIT_DEAUTH,
+  WIT_CSA,
+  WIT_PROBE_RESP,
+  WIT_BLE_ADV,
+  WIT_BLE_FINDMY,
+  WIT_RF_ENERGY,
+  WIT_KIND_COUNT
+} wit_kind_t;
+
+static const char *const s_wit_names[WIT_KIND_COUNT] = {
+    "beacon", "deauth", "csa", "probe_resp", "ble_adv", "ble_findmy", "rf_energy",
+};
+
+static uint32_t s_wit_ts[WIT_KIND_COUNT][WIT_CAP];
+static uint16_t s_wit_head[WIT_KIND_COUNT];
+static volatile bool s_witness_on = false;
+static volatile wit_kind_t s_witness_kind = WIT_BEACON;
+static TaskHandle_t s_wit_task = NULL;
+
+static void wit_record(wit_kind_t k) {
+  if ((int)k < 0 || k >= WIT_KIND_COUNT) return;
+  uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+  uint16_t idx = s_wit_head[k] % WIT_CAP;
+  s_wit_ts[k][idx] = now;
+  s_wit_head[k] = (uint16_t)(s_wit_head[k] + 1);
+}
+
+static uint32_t wit_count_10s(wit_kind_t k) {
+  uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+  uint32_t c = 0;
+  for (int i = 0; i < WIT_CAP; i++) {
+    uint32_t t = s_wit_ts[k][i];
+    if (t > 0 && (now - t) <= WIT_WIN_MS) c++;
+  }
+  return c;
+}
+
+static void peer_witness_promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+  const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+  if (!pkt) return;
+  if (pkt->rx_ctrl.rssi > -65) wit_record(WIT_RF_ENERGY);
+  if (type != WIFI_PKT_MGMT) return;
+  const uint8_t *h = pkt->payload;
+  int len = pkt->rx_ctrl.sig_len;
+  if (len < 24) return;
+  uint8_t st = h[0] & 0xFC;
+  if (st == 0x80) wit_record(WIT_BEACON);
+  else if (st == 0xC0 || st == 0xA0) wit_record(WIT_DEAUTH);
+  else if (st == 0x50) wit_record(WIT_PROBE_RESP);
+  if ((st == 0x80 || st == 0xD0) && len >= 38) {
+    int off = (st == 0x80) ? 36 : 26;
+    while (off + 2 <= len) {
+      uint8_t id = h[off], il = h[off + 1];
+      if (off + 2 + il > len) break;
+      if (id == 0x25) { wit_record(WIT_CSA); break; }
+      off += 2 + il;
+    }
+  }
+}
+
+static void peer_witness_task(void *arg) {
+  (void)arg;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (s_witness_on) {
+      wit_kind_t k = s_witness_kind;
+      printf("WIT,%s,%lu\n", s_wit_names[k], (unsigned long)wit_count_10s(k));
+    }
+  }
+}
+
 static void peer_ie_promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+  peer_witness_promisc_cb(buf, type);
   if (type != WIFI_PKT_MGMT || s_ie_found)
     return;
   const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
@@ -307,6 +383,7 @@ static void peer_ble_gap_cb(esp_gap_ble_cb_event_t event,
     esp_ble_gap_start_ext_scan(0, 0);
   } else if (event == ESP_GAP_BLE_EXT_ADV_REPORT_EVT &&
              s_peer_ble_scanning) {
+    wit_record(WIT_BLE_ADV);
     const uint8_t *d = param->ext_adv_report.params.adv_data;
     int len = param->ext_adv_report.params.adv_data_len;
     for (int i = 0; i + 4 <= len;) {
@@ -318,6 +395,7 @@ static void peer_ble_gap_cb(esp_gap_ble_cb_event_t event,
         s_peer_saw_apple = true;
         if (flen >= 5 && d[i + 4] == 0x12) {
           s_peer_saw_findmy = true;
+          wit_record(WIT_BLE_FINDMY);
           if (flen >= 11 && s_findmy_key_cnt < 32) {
             uint32_t k = ((uint32_t)d[i + 7] << 24) |
                          ((uint32_t)d[i + 8] << 16) |
@@ -816,6 +894,43 @@ bool peer_handle_command(const char *line) {
     ui.optical.range_cm = 120.0f;
     ui.optical.peak_val = 220;
     report_export_bundle(&ui, peer_now_ms());
+  } else if (strcmp(cmd, "witness off") == 0) {
+    s_witness_on = false;
+    s_peer_ble_scanning = false;
+    esp_ble_gap_stop_ext_scan();
+    esp_wifi_set_promiscuous(false);
+    printf("WIT,off,0\n");
+  } else if (strcmp(cmd, "witness dump") == 0) {
+    for (int k = 0; k < WIT_KIND_COUNT; k++) {
+      printf("WIT,%s,%lu\n", s_wit_names[k], (unsigned long)wit_count_10s((wit_kind_t)k));
+    }
+  } else if (strncmp(cmd, "witness ", 8) == 0) {
+    const char *wtype = cmd + 8;
+    wit_kind_t wk = WIT_BEACON;
+    for (int k = 0; k < WIT_KIND_COUNT; k++) {
+      if (strcmp(wtype, s_wit_names[k]) == 0) { wk = (wit_kind_t)k; break; }
+    }
+    s_witness_kind = wk;
+    s_witness_on = true;
+    ensure_wifi();
+    esp_wifi_set_promiscuous_rx_cb(peer_witness_promisc_cb);
+    esp_wifi_set_promiscuous(true);
+    peer_ble_ensure();
+    s_peer_ble_scanning = true;
+    static esp_ble_ext_scan_params_t wsp = {
+        .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
+        .filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
+        .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
+        .cfg_mask = ESP_BLE_GAP_EXT_SCAN_CFG_UNCODE_MASK,
+        .uncoded_cfg = {.scan_type = BLE_SCAN_TYPE_PASSIVE,
+                        .scan_interval = 0x50,
+                        .scan_window = 0x30},
+    };
+    esp_ble_gap_set_ext_scan_params(&wsp);
+    if (!s_wit_task) {
+      xTaskCreate(peer_witness_task, "wit_task", 2048, NULL, 4, &s_wit_task);
+    }
+    printf("WIT,%s,%lu\n", s_wit_names[wk], (unsigned long)wit_count_10s(wk));
   } else if (strncmp(cmd, "spoof ", 6) == 0) {
     /* M22: Inject 4 beacons with backward sequence-number jumps to trigger SPOOF_SUSPECT */
     ensure_wifi();

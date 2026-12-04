@@ -32,13 +32,7 @@ void selftest_run(void) {
           &pass, &fail);
 
   emit_st("uart", uart_is_driver_installed(UART_NUM_1), &pass, &fail);
-  emit_st("cc1101", cc1101_is_connected(), &pass, &fail);
-  if (sx1278_present()) {
-    emit_st("sx1278", true, &pass, &fail);
-  } else {
-    sc_out("ST,%lu,sx1278,WARN,not_wired,ver=0x%02x\n",
-           (unsigned long)st_now_ms(), sx1278_version());
-  }
+  emit_st("subghz", sx1278_present(), &pass, &fail);
   if (sd_store_is_mounted()) {
     emit_st("sd", true, &pass, &fail);
   } else {

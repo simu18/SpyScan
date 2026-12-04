@@ -164,6 +164,14 @@ static inline uint32_t now_ms(void) {
 }
 
 /* ------------------------------------------------------------------ */
+static bool s_promisc_on = false;
+static bool s_if_started = false;
+static volatile bool s_smoke_active = false;
+
+static void set_promisc_tracked(bool en) {
+  if (esp_wifi_set_promiscuous(en) == ESP_OK) s_promisc_on = en;
+}
+
 void sc_out(const char *fmt, ...) {
   char buf[256];
   va_list ap;
@@ -174,6 +182,14 @@ void sc_out(const char *fmt, ...) {
     int len = (n < (int)sizeof buf) ? n : (int)sizeof buf - 1;
     fwrite(buf, 1, len, stdout);
     uart_write_bytes(COPROC_UART, buf, len);
+  }
+}
+
+void sc_tx_log(const char *cmd, int err) {
+  if (err == 0) {
+    sc_out("TXOK,%s\n", cmd ? cmd : "tx");
+  } else {
+    sc_out("TXERR,%s,%d\n", cmd ? cmd : "tx", err);
   }
 }
 
@@ -562,7 +578,7 @@ static void agg_task(void *arg) {
         next_bin = t + s_bin_ms; /* fell behind */
     }
     off_holdoff_tick(t);
-    if (s_hop_ms && !off_suppressed() && (int32_t)(t - next_hop) >= 0) {
+    if (s_hop_ms && !off_suppressed() && !s_smoke_active && (int32_t)(t - next_hop) >= 0) {
       if (off_state() == ATK_IDLE && !csi_armed()) {
         hop_ch = (hop_ch % 13) + 1;
         esp_wifi_set_channel(hop_ch, WIFI_SECOND_CHAN_NONE);
@@ -638,7 +654,25 @@ static void agg_task(void *arg) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sub-1 GHz RF Bug Hunter Task (CC1101)                              */
+static volatile bool s_spectrum_on = false;
+
+static void emit_sx1278_spectrum(void) {
+  int8_t bins[20];
+  int peak_rssi = -127;
+  uint32_t peak_freq = 433000000;
+  int n = sx1278_sweep_bins(433000000, 100000, 20, bins, &peak_rssi, &peak_freq);
+  if (n <= 0) return;
+  sc_out("W,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+         bins[0], bins[1], bins[2], bins[3], bins[4],
+         bins[5], bins[6], bins[7], bins[8], bins[9],
+         bins[10], bins[11], bins[12], bins[13], bins[14],
+         bins[15], bins[16], bins[17], bins[18], bins[19]);
+  uint32_t t = now_ms();
+  sc_out("S,%lu,%lu,%d,%d,%d,0,0,0,CLEAR\n", (unsigned long)t,
+         (unsigned long)(peak_freq / 1000), peak_rssi, peak_rssi, peak_rssi);
+}
+
+/* Sub-1 GHz RF Bug Hunter Task (SX1278 / Sub-GHz)                    */
 static void subghz_task(void *arg) {
   subghz_sample_t sample;
   uint32_t last_emit = 0;
@@ -648,7 +682,12 @@ static void subghz_task(void *arg) {
     vTaskDelay(pdMS_TO_TICKS(20)); /* 50 Hz sampling rate */
 
     if (!cc1101_is_connected()) {
-      vTaskDelay(pdMS_TO_TICKS(1000));
+      if (s_spectrum_on && sx1278_present()) {
+        emit_sx1278_spectrum();
+        vTaskDelay(pdMS_TO_TICKS(50));
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(250));
+      }
       continue;
     }
 
@@ -720,7 +759,55 @@ static void cmd_task(void *arg) {
     }
 
     uint32_t t = now_ms();
-    if (strncmp(line, "ch ", 3) == 0) {
+    if (strcmp(line, "tx state") == 0) {
+      wifi_mode_t wmode = WIFI_MODE_NULL;
+      esp_wifi_get_mode(&wmode);
+      uint8_t cur_ch = 0;
+      wifi_second_chan_t sec = WIFI_SECOND_CHAN_NONE;
+      esp_err_t che = esp_wifi_get_channel(&cur_ch, &sec);
+      wifi_ap_record_t ap = {0};
+      int sta_conn = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? 1 : 0;
+      sc_out("STATE,mode=%d,promisc=%d,ch=%u,ch_err=%d,if_started=%d,sta_connected=%d\n",
+             (int)wmode, s_promisc_on ? 1 : 0, (unsigned)cur_ch, (int)che,
+             s_if_started ? 1 : 0, sta_conn);
+    } else if (strncmp(line, "tx smoke ", 9) == 0) {
+      int ch = 6, cnt = 200;
+      sscanf(line + 9, "%d %d", &ch, &cnt);
+      if (ch < 1 || ch > 13) ch = 6;
+      if (cnt < 1) cnt = 1;
+      if (cnt > 1000) cnt = 1000;
+      s_smoke_active = true;
+      off_hop_hold(true);
+      esp_wifi_set_max_tx_power(84);
+      esp_wifi_set_channel((uint8_t)ch, WIFI_SECOND_CHAN_NONE);
+      set_promisc_tracked(true);
+      uint8_t f[96];
+      memset(f, 0, sizeof(f));
+      uint8_t *p = f;
+      *p++ = 0x80; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00;
+      memset(p, 0xFF, 6); p += 6;
+      static const uint8_t bssid[6] = {0x02, 0x53, 0x4D, 0x4B, 0x00, 0x01};
+      memcpy(p, bssid, 6); p += 6;
+      memcpy(p, bssid, 6); p += 6;
+      *p++ = 0x00; *p++ = 0x00;
+      uint64_t ts = (uint64_t)esp_timer_get_time();
+      memcpy(p, &ts, 8); p += 8; /* timestamp */
+      *p++ = 0x64; *p++ = 0x00; /* beacon interval 100 TU */
+      *p++ = 0x01; *p++ = 0x04; /* ESS + short slot */
+      static const char ssid[] = "SPYSCAN-SMOKE";
+      *p++ = 0x00; *p++ = (uint8_t)(sizeof(ssid) - 1);
+      memcpy(p, ssid, sizeof(ssid) - 1); p += sizeof(ssid) - 1;
+      *p++ = 0x01; *p++ = 0x04; *p++ = 0x82; *p++ = 0x84; *p++ = 0x8B; *p++ = 0x96;
+      *p++ = 0x03; *p++ = 0x01; *p++ = (uint8_t)ch;
+      uint16_t flen = (uint16_t)(p - f); /* hardware appends 4-byte FCS */
+      for (int i = 0; i < cnt; i++) {
+        esp_err_t e = esp_wifi_80211_tx(WIFI_IF_STA, f, flen, true);
+        sc_out("SMOKE,len=%u,ret=%d\n", (unsigned)flen, (int)e);
+        vTaskDelay(pdMS_TO_TICKS(4));
+      }
+      off_hop_hold(false);
+      s_smoke_active = false;
+    } else if (strncmp(line, "ch ", 3) == 0) {
       int ch = atoi(line + 3);
       if (ch >= 1 && ch <= 13) {
         s_hop_ms = 0;
@@ -923,15 +1010,20 @@ static void cmd_task(void *arg) {
       }
     } else if (strcmp(line, "roomkill on") == 0) {
       subghz_jam(true);
-      static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-      uint8_t prev_ch = s_channel;
-      for (uint8_t ch = 1; ch <= 13; ch++) {
-        esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-        off_kick(bcast, NULL, 8, 0x07);
-        vTaskDelay(pdMS_TO_TICKS(10));
+      uint8_t rk_bssid[6] = {0x02, 0x53, 0x50, 0x59, 0x00, 0x01};
+      int best_rssi = -127;
+      for (int i = 0; i < MAX_DEV; i++) {
+        if (s_dev[i].used && is_unicast(s_dev[i].bssid) &&
+            memcmp(s_dev[i].bssid, "\0\0\0\0\0\0", 6) != 0) {
+          int r = s_dev[i].rssi_n ? (int)(s_dev[i].rssi_sum / s_dev[i].rssi_n) : -90;
+          if (r > best_rssi) {
+            best_rssi = r;
+            memcpy(rk_bssid, s_dev[i].bssid, 6);
+          }
+        }
       }
-      esp_wifi_set_channel(prev_ch, WIFI_SECOND_CHAN_NONE);
-      sc_out("I,%lu,roomkill,on,jam=1,ch=1..13\n", (unsigned long)t);
+      off_holdoff_start(rk_bssid);
+      sc_out("I,%lu,roomkill,on,jam=1,sustained=400ms\n", (unsigned long)t);
     } else if (strcmp(line, "roomkill off") == 0) {
       subghz_jam(false);
       off_stop();
@@ -964,7 +1056,14 @@ static void cmd_task(void *arg) {
       sd_store_append("LOG", line + 7);
       sc_out("I,%lu,sd_log,seq=%lu\n", (unsigned long)t,
              (unsigned long)sd_store_seq());
+    } else if (strcmp(line, "spectrum on") == 0) {
+      s_spectrum_on = true;
+      sc_out("I,%lu,spectrum,on\n", (unsigned long)t);
+    } else if (strcmp(line, "spectrum off") == 0) {
+      s_spectrum_on = false;
+      sc_out("I,%lu,spectrum,off\n", (unsigned long)t);
     } else if (strcmp(line, "sx1278 sweep") == 0) {
+      emit_sx1278_spectrum();
       int peak_rssi = -127;
       uint32_t peak_freq = 0;
       int n = sx1278_sweep(433000000, 100000, 20, &peak_rssi, &peak_freq);
@@ -1146,6 +1245,7 @@ void app_main(void) {
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_start());
+  s_if_started = true;
   ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
   wifi_promiscuous_filter_t f = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
@@ -1153,28 +1253,24 @@ void app_main(void) {
   ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&f));
   ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(promisc_cb));
   ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+  s_promisc_on = true;
   ESP_ERROR_CHECK(esp_wifi_set_channel(s_channel, WIFI_SECOND_CHAN_NONE));
 
   xTaskCreatePinnedToCore(agg_task, "agg", 4096, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(cmd_task, "cmd", 3072, NULL, 4, NULL, 1);
 
-  /* Initialize CC1101 Sub-1 GHz RF Bug Hunter */
+  /* Initialize Sub-1 GHz radio (SX1278 primary; CC1101 removed) */
   cc1101_engine_init();
-  bool cc_ok = cc1101_init();
-  if (cc_ok) {
-    sc_out("I,%lu,cc1101,OK,version=0x%02x,freq=433.92MHz\n",
+  if (cc1101_init()) {
+    sc_out("I,%lu,subghz,OK,radio=cc1101,ver=0x%02x,freq=433.92MHz\n",
         (unsigned long)now_ms(), cc1101_read_version());
-  } else {
-    sc_out("I,%lu,cc1101,NOT_DETECTED,pins=CSN:%d,MOSI:%d,SCK:%d,MISO:%d\n",
-        (unsigned long)now_ms(), PIN_CC1101_CSN, PIN_CC1101_MOSI,
-        PIN_CC1101_SCK, PIN_CC1101_MISO);
   }
   sd_store_init();
   if (sx1278_init()) {
-    sc_out("I,%lu,sx1278,OK,version=0x%02x\n", (unsigned long)now_ms(),
+    sc_out("I,%lu,subghz,OK,radio=sx1278,ver=0x%02x\n", (unsigned long)now_ms(),
            sx1278_version());
   } else {
-    sc_out("I,%lu,sx1278,NOT_DETECTED,ver=0x%02x\n", (unsigned long)now_ms(),
+    sc_out("I,%lu,subghz,STANDBY,ver=0x%02x\n", (unsigned long)now_ms(),
            sx1278_version());
   }
   xTaskCreatePinnedToCore(subghz_task, "subghz", 3072, NULL, 3, NULL, 1);
@@ -1182,6 +1278,8 @@ void app_main(void) {
   ESP_ERROR_CHECK(off_begin());
   if (subghz_begin() != ESP_OK)
     sc_out("I,%lu,rmt,FAIL\n", (unsigned long)now_ms());
+  /* Run FindMy continuously from boot so iOS sees sustained presence */
+  findmy_tagstorm(0);
 
   ESP_ERROR_CHECK(ftm_begin());
   csi_vitals_init();

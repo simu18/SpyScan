@@ -82,7 +82,8 @@ static void adv_once(const uint8_t *data, size_t len, const esp_bd_addr_t rand_a
       .duration = 0,
       .max_events = 0,
   };
-  esp_ble_gap_ext_adv_start(1, &ext_adv);
+  esp_err_t be = esp_ble_gap_ext_adv_start(1, &ext_adv);
+  sc_tx_log("ble_spam", (int)be);
   vTaskDelay(pdMS_TO_TICKS(60));
   esp_ble_gap_ext_adv_stop(1, &inst);
   vTaskDelay(pdMS_TO_TICKS(15));

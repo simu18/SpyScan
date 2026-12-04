@@ -32,10 +32,10 @@ extern "C" {
 #endif
 
 /* Pin definitions for ESP32-S3 DevKit */
-#define PIN_CC1101_CSN 10
-#define PIN_CC1101_MOSI 11
-#define PIN_CC1101_SCK 12
-#define PIN_CC1101_MISO 13
+#define PIN_CC1101_CSN 21
+#define PIN_CC1101_MOSI 48
+#define PIN_CC1101_SCK 0
+#define PIN_CC1101_MISO 47
 
 /* CC1101 Command Strobes */
 #define CC1101_SRES 0x30    /* Reset chip */

@@ -48,17 +48,27 @@ esp_err_t sd_store_mount(void) {
   if (subghz_jamming() || s_burst_active) {
     return ESP_ERR_INVALID_STATE;
   }
-  if (spy_spi_bus_init() != ESP_OK || !spy_spi_lock(200)) {
-    return ESP_ERR_TIMEOUT;
+  /* Dedicated SPI3 bus for SD so 5V level-shifter MISO never blocks CC1101/SX1278 */
+  spi_bus_config_t sd_buscfg = {
+      .miso_io_num = PIN_SD_MISO,
+      .mosi_io_num = PIN_SD_MOSI,
+      .sclk_io_num = PIN_SD_SCK,
+      .quadwp_io_num = -1,
+      .quadhd_io_num = -1,
+      .max_transfer_sz = 4096,
+  };
+  esp_err_t bus_err = spi_bus_initialize(SPY_SD_SPI_HOST, &sd_buscfg, SPI_DMA_CH_AUTO);
+  if (bus_err != ESP_OK && bus_err != ESP_ERR_INVALID_STATE) {
+    return bus_err;
   }
 
   sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-  host.slot = SPY_SPI_HOST;
-  host.max_freq_khz = 16000; /* <= 20 MHz max */
+  host.slot = SPY_SD_SPI_HOST;
+  host.max_freq_khz = 4000; /* safe over jumper wires */
 
   sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
   slot_cfg.gpio_cs = PIN_SD_CS;
-  slot_cfg.host_id = SPY_SPI_HOST;
+  slot_cfg.host_id = SPY_SD_SPI_HOST;
 
   esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {
       .format_if_mount_failed = false,
@@ -71,7 +81,6 @@ esp_err_t sd_store_mount(void) {
   if (err == ESP_OK) {
     s_mounted = true;
   }
-  spy_spi_unlock();
   return err;
 }
 
@@ -145,6 +154,7 @@ esp_err_t sd_store_write_bundle(const char *meta_json) {
       temp_mounted = true;
     }
   }
+  bool sd_written = false;
   if (s_mounted && spy_spi_lock(150)) {
     FILE *f = fopen("/sd/evidence_bundle.json", "w");
     if (f) {
@@ -154,6 +164,7 @@ esp_err_t sd_store_write_bundle(const char *meta_json) {
       for (int i = 0; i < 64; i++) fprintf(f, "%02x", sig[i]);
       fprintf(f, "\",\"meta\":%s}\n", meta_json);
       fclose(f);
+      sd_written = true;
     }
     spy_spi_unlock();
   }
@@ -166,6 +177,6 @@ esp_err_t sd_store_write_bundle(const char *meta_json) {
          (unsigned long)(esp_timer_get_time() / 1000), (unsigned long)s_seq,
          s_chain[0], s_chain[1], s_chain[2], s_chain[3], s_chain[4], s_chain[5],
          s_chain[6], s_chain[7], sig[0], sig[1], sig[2], sig[3], sig[4], sig[5],
-         sig[6], sig[7], s_mounted ? 1 : 0);
+         sig[6], sig[7], sd_written ? 1 : 0);
   return ESP_OK;
 }

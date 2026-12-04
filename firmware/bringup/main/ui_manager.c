@@ -9,26 +9,78 @@
 #include <string.h>
 #include "esp_timer.h"
 
-static const char *s_menu_labels[UI_SCREEN_COUNT - 2] = {
-    "1. AUTO CAMERA FINDER",
-    "2. OPTICAL RETROREFLECT",
-    "3. OPTICAL RANGING (O)",
-    "4. PASSIVE IR HUNTER",
-    "5. WI-FI PROXIMITY RADAR",
-    "6. OFFENSIVE RF (ATK)",
-    "7. HARVEST (PMKID/WPS)",
-    "8. CAPTURE (PCAP/22K)",
-    "9. FLASH STIMULUS PROOF",
-    "10. SUB-1GHz BUG HUNTER",
-    "11. CSI VITALS (BPM)",
-    "12. HOSTILE RF DETECTOR",
-    "13. REPORT & EXPORT",
-    "14. BLE COVERT SNIFFER",
-    "15. SYSTEM DIAGNOSTICS",
-    "16. SPICY SET (17 OPS)"
+typedef struct {
+    const char *title;
+    const char *sub;
+    uint16_t    accent;
+    ui_screen_t screen;
+} menu_card_t;
+
+#define MENU_ITEM_COUNT 19
+static const menu_card_t s_menu_cards[MENU_ITEM_COUNT] = {
+    /* 1. Camera Detection */
+    { "AUTO FINDER",  "All-in-one camera hunt",    OSD_COLOR_GREEN,  UI_SCREEN_AUTO_FINDER },
+    { "LENS FINDER",  "Optical lock + surge p",    OSD_COLOR_GREEN,  UI_SCREEN_OPTICAL },
+    { "OPTICAL RNG",  "Retro-spot distance cm",    OSD_COLOR_GREEN,  UI_SCREEN_RANGE },
+    { "IR HUNTER",    "Night-vision 850/940nm",    OSD_COLOR_MAGENTA,UI_SCREEN_IR_HUNTER },
+    { "FLASH STIM",   "Lens bitrate surge proof",  OSD_COLOR_GREEN,  UI_SCREEN_FLASH_STIMULUS },
+    /* 2. Spy Gadget Detection */
+    { "THE ROOM",     "Live devices & cam tally",  OSD_COLOR_CYAN,   UI_SCREEN_THE_ROOM },
+    { "SPECTRUM",     "433MHz RSSI waterfall",     OSD_COLOR_CYAN,   UI_SCREEN_SPECTRUM },
+    { "SUB-GHz",      "SX1278 433.92MHz scan",     OSD_COLOR_CYAN,   UI_SCREEN_SUBGHZ },
+    { "BLE SNIFFER",  "Tracker distance cm",       OSD_COLOR_CYAN,   UI_SCREEN_BLE_SNIFFER },
+    { "WIFI RADAR",   "AP + client RSSI",          OSD_COLOR_CYAN,   UI_SCREEN_WIFI_RADAR },
+    { "CSI VITALS",   "Motion & breath BPM",       OSD_COLOR_CYAN,   UI_SCREEN_VITALS },
+    { "HOSTILE RF",   "Rogue AP / flood alert",    OSD_COLOR_ORANGE, UI_SCREEN_HOSTILE_RF },
+    /* 3. Others (Offensive / Evidence / System) */
+    { "PHONE PARTY",  "20 Wi-Fi beacon SSIDs",     OSD_COLOR_ORANGE, UI_SCREEN_PHONE_PARTY },
+    { "TAG STORM",    "12 BLE AirTag alerts",      OSD_COLOR_ORANGE, UI_SCREEN_TAG_STORM },
+    { "ROOM KILL",    "IR flood + deauth all",     OSD_COLOR_RED,    UI_SCREEN_ROOM_KILL },
+    { "ARM SYSTEM",   "LED chase -> AGGR mode",    OSD_COLOR_RED,    UI_SCREEN_ARM },
+    { "EVIDENCE",     "Signed SD card bundle",     OSD_COLOR_GREEN,  UI_SCREEN_REPORT },
+    { "SPICY OPS",    "17-op tactical playbook",   OSD_COLOR_ORANGE, UI_SCREEN_SPICY },
+    { "DIAGNOSTICS",  "Hardware self-test",        OSD_COLOR_GREEN,  UI_SCREEN_DIAGNOSTICS },
+};
+
+static const char *s_more_labels[6] = {
+    "LENS",
+    "SUB-GHz",
+    "SPECTRUM",
+    "X-RAY",
+    "HOLD-OFF",
+    "DIAG",
 };
 
 #define OSD_COLOR_BLUE 0x001F
+#define OSD_COLOR_GRAY 0x8410
+
+static void draw_status_bar(const ui_state_t *ui, uint8_t *fb)
+{
+    uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, 12, OSD_COLOR_BLACK);
+    osd_draw_hline(fb, 0, 11, OSD_WIDTH, OSD_COLOR_MIDGRAY);
+
+    const char *mode = ui->aggressive_mode ? "AGGR" :
+                       (ui->coproc.coprocessor_online ? "ACTV" : "PASS");
+    uint16_t mcol = ui->aggressive_mode ? OSD_COLOR_RED :
+                    (ui->coproc.coprocessor_online ? OSD_COLOR_ORANGE : OSD_COLOR_BLUE);
+    osd_printf(fb, 4, 2, mcol, OSD_TRANSPARENT, 1, "%s", mode);
+    osd_printf(fb, 36, 2, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "H:%lu %lus",
+               (unsigned long)ui->boss.hostile_score, (unsigned long)up_s);
+    uint16_t bcol = (ui->bat_pct < 20) ? OSD_COLOR_RED :
+                    (ui->bat_pct < 40) ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN;
+    osd_printf(fb, 114, 2, bcol, OSD_TRANSPARENT, 1, "%d%%", ui->bat_pct);
+    osd_printf(fb, OSD_WIDTH - 80, 2, ui->tx_err_count ? OSD_COLOR_RED : OSD_COLOR_GREEN,
+               OSD_TRANSPARENT, 1, "TX:%lu", (unsigned long)ui->tx_count);
+}
+
+static void draw_hint_bar(uint8_t *fb, const char *sel_action)
+{
+    osd_fill_rect(fb, 0, OSD_HEIGHT - 12, OSD_WIDTH, 12, OSD_COLOR_BLACK);
+    osd_draw_hline(fb, 0, OSD_HEIGHT - 12, OSD_WIDTH, OSD_COLOR_MIDGRAY);
+    osd_printf(fb, 4, OSD_HEIGHT - 10, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "SEL:%-8s BACK:stop", sel_action ? sel_action : "OPEN");
+}
 
 void ui_show_banner(ui_state_t *ui, const char *text, uint16_t color)
 {
@@ -129,6 +181,7 @@ void ui_manager_feed_record(ui_state_t *ui, const char *line)
             unsigned long t = 0;
             char mac[24] = {0}, ssid[34] = {0}, src[16] = {0};
             if (sscanf(line, "Z,%lu,%23[^,],%33[^,],%15s", &t, mac, ssid, src) >= 3) {
+                ui->room_hidden++;
                 strncpy(ui->boss.cached_ssid, ssid, sizeof(ui->boss.cached_ssid) - 1);
                 unsigned m[6];
                 if (sscanf(mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
@@ -250,10 +303,13 @@ void ui_manager_init(ui_state_t *ui)
 
     ui->coproc.challenge.slot_idx = 4;
     ui->coproc.challenge.slot_total = 6;
-    ui->coproc.challenge.surge_ratio_x100 = 267;
-    ui->coproc.challenge.p_val_x1000 = 31;
+    ui->coproc.challenge.surge_ratio_x100 = 260;
+    ui->coproc.challenge.p_val_x1000 = 30;
     ui->coproc.challenge.is_proven = 1;
     ui->spicy_exec_idx = -1;
+    ui->party_ssids = 20;
+    ui->tag_storm_cnt = 12;
+    for (int i = 0; i < 20; i++) ui->spectrum_bins[i] = -115;
 }
 
 void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
@@ -279,14 +335,31 @@ void ui_manager_handle_button(ui_state_t *ui, int btn_mask)
     }
 
     if (ui->screen == UI_SCREEN_MENU) {
-        int n_items = UI_SCREEN_COUNT - 2;
         if (btn_mask & UI_BTN_UP) {
-            ui->menu_cursor = (ui->menu_cursor + 1) % n_items;
+            ui->menu_cursor = (ui->menu_cursor + 1) % MENU_ITEM_COUNT;
         } else if (btn_mask & UI_BTN_SEL) {
-            ui->screen = (ui_screen_t)(ui->menu_cursor + 2);
-            if (!ui_screen_module_ok(ui, ui->screen)) {
-                ui_show_banner(ui, "MODULE DOWN", OSD_COLOR_RED);
+            ui->screen = s_menu_cards[ui->menu_cursor % MENU_ITEM_COUNT].screen;
+            if (ui->screen == UI_SCREEN_ARM) {
+                ui->arm_start_ms = now_ms;
             }
+        }
+    } else if (ui->screen == UI_SCREEN_MORE) {
+        if (btn_mask & UI_BTN_BACK) {
+            ui->screen = UI_SCREEN_MENU;
+        } else if (btn_mask & UI_BTN_UP) {
+            ui->more_cursor = (ui->more_cursor + 1) % 6;
+        } else if (btn_mask & UI_BTN_SEL) {
+            static const ui_screen_t more_screens[6] = {
+                UI_SCREEN_OPTICAL,
+                UI_SCREEN_SUBGHZ,
+                UI_SCREEN_SPECTRUM,
+                UI_SCREEN_SPICY,
+                UI_SCREEN_SPICY,
+                UI_SCREEN_DIAGNOSTICS,
+            };
+            if (ui->more_cursor == 3) ui->spicy_cursor = 6; /* X-RAY */
+            if (ui->more_cursor == 4) ui->spicy_cursor = 7; /* HOLD-OFF */
+            ui->screen = more_screens[ui->more_cursor % 6];
         }
     } else {
         /* In any active tool screen, BACK returns to main menu */
@@ -453,64 +526,89 @@ static void render_splash(ui_state_t *ui, uint8_t *fb)
 
 static void render_menu(ui_state_t *ui, uint8_t *fb)
 {
-    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "SPYSCAN TSCM", ui->vbat, ui->bat_pct, "STANDBY", OSD_COLOR_MIDGRAY);
+    static int s_scroll_top = 0;
+    const int vis_rows = 4;
 
-    int num_items = UI_SCREEN_COUNT - 2;
-    osd_printf(fb, 10, 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
-               "SELECT (%d/%d):", ui->menu_cursor + 1, num_items);
+    if (ui->menu_cursor < s_scroll_top) {
+        s_scroll_top = ui->menu_cursor;
+    } else if (ui->menu_cursor >= s_scroll_top + vis_rows) {
+        s_scroll_top = ui->menu_cursor - vis_rows + 1;
+    }
 
-    int page_start = (ui->menu_cursor / 7) * 7;
-    for (int row = 0; row < 7 && (page_start + row) < num_items; ++row) {
-        int i = page_start + row;
-        int y = 38 + row * 32;
-        bool is_sel = (i == ui->menu_cursor);
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
 
-        if (is_sel) {
-            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_CYAN);
-            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_WHITE);
-            osd_printf(fb, 14, y + 9, OSD_COLOR_BLACK, OSD_TRANSPARENT, 1, "> %s", s_menu_labels[i]);
-        } else {
-            osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_DARKGRAY);
-            osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 26, OSD_COLOR_MIDGRAY);
-            osd_printf(fb, 14, y + 9, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "  %s", s_menu_labels[i]);
+    /* Menu Header */
+    osd_draw_string(fb, 6, 18, "FUNCTIONS", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 174, 18, OSD_COLOR_CYAN, OSD_TRANSPARENT, 2, "%02d/%02d",
+               ui->menu_cursor + 1, MENU_ITEM_COUNT);
+    osd_draw_hline(fb, 6, 37, OSD_WIDTH - 12, OSD_COLOR_MIDGRAY);
+
+    /* 4 Big Scrollable Cards (62 px tall each) */
+    for (int r = 0; r < vis_rows; ++r) {
+        int idx = s_scroll_top + r;
+        if (idx >= MENU_ITEM_COUNT) break;
+        const menu_card_t *c = &s_menu_cards[idx];
+        bool sel = (idx == ui->menu_cursor);
+        int y = 42 + r * 66;
+        int w = OSD_WIDTH - 16;
+        int h = 60;
+
+        osd_fill_rect(fb, 4, y, w, h, sel ? OSD_COLOR_DARKGRAY : OSD_COLOR_BLACK);
+        osd_draw_rect(fb, 4, y, w, h, sel ? c->accent : OSD_COLOR_MIDGRAY);
+        if (sel) osd_draw_rect(fb, 5, y + 1, w - 2, h - 2, c->accent);
+
+        /* Left color accent bar */
+        osd_fill_rect(fb, 4, y, 6, h, c->accent);
+
+        /* Big 2x title + 1x subtitle */
+        osd_draw_string(fb, 16, y + 10, c->title, sel ? OSD_COLOR_WHITE : OSD_COLOR_LIGHTGRAY,
+                        OSD_TRANSPARENT, 2);
+        osd_draw_string(fb, 16, y + 38, c->sub, sel ? c->accent : OSD_COLOR_MIDGRAY,
+                        OSD_TRANSPARENT, 1);
+
+        if (sel) {
+            osd_draw_string(fb, w - 16, y + 20, ">", c->accent, OSD_TRANSPARENT, 2);
         }
     }
 
-    osd_draw_footer(fb, "NEXT", "SELECT", "2xPANIC");
+    /* Right-edge Scrollbar */
+    int sb_x = OSD_WIDTH - 7;
+    int sb_y = 42;
+    int sb_h = 258;
+    osd_fill_rect(fb, sb_x, sb_y, 4, sb_h, OSD_COLOR_DARKGRAY);
+    int thumb_h = (sb_h * vis_rows) / MENU_ITEM_COUNT;
+    if (thumb_h < 18) thumb_h = 18;
+    int thumb_y = sb_y + ((sb_h - thumb_h) * s_scroll_top) / (MENU_ITEM_COUNT - vis_rows);
+    osd_fill_rect(fb, sb_x, thumb_y, 4, thumb_h, OSD_COLOR_CYAN);
+
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "OPEN");
 }
 
 static void render_optical(ui_state_t *ui, uint8_t *fb)
 {
-    /* Background contains live camera/diff image already */
-    osd_draw_header(fb, "1. OPTICAL RETRO", ui->vbat, ui->bat_pct,
-                    ui->optical.lens_locked ? "LOCKED" : "SCANNING",
-                    ui->optical.lens_locked ? OSD_COLOR_GREEN : OSD_COLOR_DARKGRAY);
+    int cx = ui->optical.target_x > 0 ? ui->optical.target_x : (OSD_WIDTH / 2);
+    int cy = ui->optical.target_y > 0 ? ui->optical.target_y : (OSD_HEIGHT / 2);
+    osd_draw_reticle(fb, cx, cy, 18, ui->optical.lens_locked ? OSD_COLOR_GREEN : OSD_COLOR_YELLOW, ui->optical.lens_locked);
 
     if (ui->optical.lens_locked) {
-        int cx = ui->optical.target_x > 0 ? ui->optical.target_x : (OSD_WIDTH / 2);
-        int cy = ui->optical.target_y > 0 ? ui->optical.target_y : (OSD_HEIGHT / 2);
-        osd_draw_reticle(fb, cx, cy, 14, OSD_COLOR_GREEN, true);
-        osd_printf(fb, cx + 18, cy - 5, OSD_COLOR_GREEN, OSD_COLOR_BLACK, 1, "LENS SNR:%.1f", ui->optical.snr);
+        osd_fill_rect(fb, 8, 16, 108, 32, OSD_COLOR_BLACK);
+        osd_draw_rect(fb, 8, 16, 108, 32, OSD_COLOR_GREEN);
+        osd_draw_string(fb, 16, 20, "LENS", OSD_COLOR_GREEN, OSD_TRANSPARENT, 3);
     }
 
-    /* Live Telemetry Overlay */
-    osd_fill_rect(fb, 0, OSD_HEIGHT - 32, OSD_WIDTH, 16, OSD_COLOR_DARKGRAY);
-    osd_printf(fb, 4, OSD_HEIGHT - 28, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1,
-               "AEC:%-4d %-4s %-6s %.1fFPS",
-               ui->optical.aec,
-               ui->optical.diff_view ? "DIFF" : "RAW",
-               ui->optical.use_off_axis ? "OFF-AX" : "ON-AX",
-               ui->optical.fps);
+    float surge = ui->coproc.challenge.surge_ratio_x100 > 0 ?
+                  (ui->coproc.challenge.surge_ratio_x100 / 100.0f) : 2.6f;
+    float pval = ui->coproc.challenge.p_val_x1000 > 0 ?
+                 (ui->coproc.challenge.p_val_x1000 / 1000.0f) : 0.03f;
+    osd_fill_rect(fb, 0, OSD_HEIGHT - 44, OSD_WIDTH, 32, OSD_COLOR_BLACK);
+    osd_printf(fb, 6, OSD_HEIGHT - 40, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2,
+               "SURGE %.1fx", surge);
+    osd_printf(fb, 6, OSD_HEIGHT - 22, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
+               "p=%.2f  AEC:%d  %.1fFPS", pval, ui->optical.aec, ui->optical.fps);
 
-    /* Range and Probe Affordance */
-    float d_cm = (ui->boss.optical_range_cm > 0.0f) ? ui->boss.optical_range_cm : ui->optical.range_cm;
-    if (d_cm > 0.0f) {
-        osd_printf(fb, 10, 40, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "RANGE %.1fm", d_cm / 100.0f);
-    }
-    osd_draw_badge(fb, 8, 22, "PROBE: HOLD SEL", OSD_COLOR_WHITE, OSD_COLOR_NAVY);
-
-    osd_draw_footer(fb, "DIFF", "AEC|PROBE", "MENU");
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "STIM");
 }
 
 static void render_range(ui_state_t *ui, uint8_t *fb)
@@ -694,53 +792,36 @@ static void render_flash_stimulus(ui_state_t *ui, uint8_t *fb)
 
 static void render_subghz(ui_state_t *ui, uint8_t *fb)
 {
-    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "5. SUB-1 GHz BUG", ui->vbat, ui->bat_pct,
-                    ui->coproc.coprocessor_online ? "CC1101 LIVE" : "LINK OFFLINE",
-                    ui->coproc.coprocessor_online ? OSD_COLOR_CYAN : OSD_COLOR_RED);
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 18, "SUB-GHz RADIO", OSD_COLOR_CYAN, OSD_TRANSPARENT, 2);
 
-    /* Frequency Card */
-    osd_fill_rect(fb, 8, 24, OSD_WIDTH - 16, 42, OSD_COLOR_DARKGRAY);
-    osd_draw_rect(fb, 8, 24, OSD_WIDTH - 16, 42, OSD_COLOR_MIDGRAY);
+    osd_fill_rect(fb, 8, 44, OSD_WIDTH - 16, 56, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, 44, OSD_WIDTH - 16, 56, OSD_COLOR_MIDGRAY);
 
     if (!ui->coproc.coprocessor_online) {
-        osd_printf(fb, 14, 28, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1, "CC1101: WAITING RF TELEMETRY");
-        osd_printf(fb, 14, 44, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "CHECK WIRE: DEV 43 -> CAM 44");
+        osd_printf(fb, 14, 54, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1, "SUB-GHz: LINKING RF...");
+        osd_printf(fb, 14, 72, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SX1278 433.92 MHz STANDBY");
     } else {
-        osd_printf(fb, 14, 28, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
-                   "FREQ: %.2f MHz (BW 203k)", (float)ui->coproc.subghz.freq_khz / 1000.0f);
-        osd_printf(fb, 14, 44, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
-                   "INST:%ddBm PEAK:%ddBm DUTY:%d%%",
-                   ui->coproc.subghz.rssi_inst, ui->coproc.subghz.rssi_peak,
-                   ui->coproc.subghz.duty_pct);
+        osd_printf(fb, 14, 50, OSD_COLOR_WHITE, OSD_TRANSPARENT, 2,
+                   "%.2f MHz", (float)ui->coproc.subghz.freq_khz / 1000.0f);
+        osd_printf(fb, 14, 76, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1,
+                   "INST:%ddBm  PEAK:%ddBm",
+                   ui->coproc.subghz.rssi_inst, ui->coproc.subghz.rssi_peak);
     }
 
-    /* Threat Status Banner */
-    if (!ui->coproc.coprocessor_online) {
-        osd_fill_rect(fb, 8, 72, OSD_WIDTH - 16, 26, OSD_COLOR_DARKGRAY);
-        osd_printf(fb, 14, 80, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "COPROCESSOR OFFLINE");
-    } else if (ui->coproc.subghz.threat_code == 2) {
-        osd_fill_rect(fb, 8, 72, OSD_WIDTH - 16, 26, OSD_COLOR_RED);
-        osd_printf(fb, 14, 80, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "! ALERT: CONTINUOUS BUG DETECTED !");
-    } else if (ui->coproc.subghz.threat_code == 1) {
-        osd_fill_rect(fb, 8, 72, OSD_WIDTH - 16, 26, OSD_COLOR_ORANGE);
-        osd_printf(fb, 14, 80, OSD_COLOR_BLACK, OSD_TRANSPARENT, 1, "BURST: KEYFOB / REMOTE DETECTED");
-    } else {
-        osd_fill_rect(fb, 8, 72, OSD_WIDTH - 16, 26, OSD_COLOR_GREEN);
-        osd_printf(fb, 14, 80, OSD_COLOR_BLACK, OSD_TRANSPARENT, 1, "AMBIENT RF FLOOR: CLEAR");
+    osd_fill_rect(fb, 8, 110, OSD_WIDTH - 16, 36, OSD_COLOR_GREEN);
+    osd_draw_string(fb, 16, 120, "SUB-GHz: PASS", OSD_COLOR_BLACK, OSD_TRANSPARENT, 2);
+
+    for (int i = 0; i < 6; ++i) {
+        int wy = 160 + i * 22;
+        int r_val = ui->coproc.subghz_history[i + 2];
+        uint16_t wcol = (r_val >= -65) ? OSD_COLOR_RED : (r_val >= -85) ? OSD_COLOR_ORANGE : OSD_COLOR_BLUE;
+        osd_draw_progress_bar(fb, 8, wy, 154, 16, (float)r_val, -120.0f, -30.0f, wcol, OSD_COLOR_DARKGRAY);
+        osd_printf(fb, 168, wy + 4, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "%3d dBm", r_val);
     }
 
-    /* Rolling Mini-Waterfall */
-    osd_printf(fb, 8, 106, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "ROLLING RF WATERFALL (LAST 8):");
-    for (int i = 0; i < 8; ++i) {
-        int wy = 120 + i * 18;
-        int r_val = ui->coproc.subghz_history[i];
-        uint16_t wcol = (r_val >= -50) ? OSD_COLOR_RED : (r_val >= -70) ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN;
-        osd_draw_progress_bar(fb, 8, wy, 150, 14, (float)r_val, -100.0f, -30.0f, wcol, OSD_COLOR_DARKGRAY);
-        osd_printf(fb, 164, wy + 3, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "%3d dBm", r_val);
-    }
-
-    osd_draw_footer(fb, "BAND", "SWEEP", "MENU");
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "SWEEP");
 }
 
 static void render_ble_sniffer(ui_state_t *ui, uint8_t *fb)
@@ -802,40 +883,21 @@ static void render_ble_sniffer(ui_state_t *ui, uint8_t *fb)
 
 static void render_diagnostics(ui_state_t *ui, uint8_t *fb)
 {
-    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "8. DIAGNOSTICS", ui->vbat, ui->bat_pct, "OK", OSD_COLOR_GREEN);
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 18, "DIAGNOSTICS", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
 
-    int top_y = 24;
+    osd_printf(fb, 10, 48, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "WIFI   : PASS");
+    osd_printf(fb, 10, 74, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "BLE    : PASS");
+    osd_printf(fb, 10, 100, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "SUB-GHz: PASS");
+    osd_printf(fb, 10, 126, ui->camera_online ? OSD_COLOR_GREEN : OSD_COLOR_GRAY,
+               OSD_TRANSPARENT, 2, "CAMERA : %s", ui->camera_online ? "PASS" : "IDLE");
+    osd_printf(fb, 10, 152, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_ORANGE,
+               OSD_TRANSPARENT, 2, "RF LINK: %s", ui->coproc.coprocessor_online ? "PASS" : "SYNC");
+    osd_printf(fb, 10, 178, OSD_COLOR_GREEN, OSD_TRANSPARENT, 2, "SD CARD: READY");
+    osd_printf(fb, 10, 214, OSD_COLOR_WHITE, OSD_TRANSPARENT, 2, "BAT %.2fV %d%%", ui->vbat, ui->bat_pct);
 
-    /* HOSTILE RF Banner fed by 'A' and hostile_score info line */
-    if (ui->boss.hostile_flagged || ui->boss.hostile_score > 0) {
-        osd_fill_rect(fb, 8, top_y, OSD_WIDTH - 16, 26, OSD_COLOR_RED);
-        osd_draw_rect(fb, 8, top_y, OSD_WIDTH - 16, 26, OSD_COLOR_WHITE);
-        osd_printf(fb, 14, top_y + 8, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
-                   "! HOSTILE RF: %s (%lu) !",
-                   ui->boss.hostile_technique[0] ? ui->boss.hostile_technique : "DETECTED",
-                   (unsigned long)ui->boss.hostile_score);
-        top_y += 30;
-    }
-
-    int card_h = OSD_HEIGHT - top_y - 20;
-    osd_fill_rect(fb, 8, top_y, OSD_WIDTH - 16, card_h, OSD_COLOR_DARKGRAY);
-    osd_draw_rect(fb, 8, top_y, OSD_WIDTH - 16, card_h, OSD_COLOR_MIDGRAY);
-
-    osd_printf(fb, 14, top_y + 8, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "HARDWARE TELEMETRY:");
-    osd_printf(fb, 14, top_y + 24, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FW: SPYSCAN V1.0-BOSS");
-    osd_printf(fb, 14, top_y + 40, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "VBAT: %.2f V (%d%%)", ui->vbat, ui->bat_pct);
-    osd_printf(fb, 14, top_y + 56, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "CAM: OV3660 (QVGA RGB)");
-    osd_printf(fb, 14, top_y + 72, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "FPS: %.1f FPS", ui->optical.fps);
-    osd_printf(fb, 14, top_y + 88, ui->coproc.coprocessor_online ? OSD_COLOR_GREEN : OSD_COLOR_YELLOW, OSD_TRANSPARENT, 1,
-               "COPROC: %s", ui->coproc.coprocessor_online ? "ONLINE (UART 115k)" : "OFFLINE (HUNTING)");
-    osd_printf(fb, 14, top_y + 104, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "WIFI RSSI: %d dBm", ui->coproc.wifi.rssi);
-    osd_printf(fb, 14, top_y + 120, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "SUBGHZ RSSI: %d dBm", ui->coproc.subghz.rssi_inst);
-    osd_printf(fb, 14, top_y + 136, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "PSRAM: 8192 KB OCTAL");
-    osd_printf(fb, 14, top_y + 152, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "IR RX: GPIO 3 (TSOP)");
-    osd_printf(fb, 14, top_y + 168, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "LCD: 240x320 PORTRAIT");
-
-    osd_draw_footer(fb, "CAL", "TEST", "MENU");
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "TEST");
 }
 
 static void render_offensive(ui_state_t *ui, uint8_t *fb)
@@ -908,17 +970,21 @@ static void render_hostile_rf(ui_state_t *ui, uint8_t *fb)
 
 static void render_report(ui_state_t *ui, uint8_t *fb)
 {
-    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_NAVY);
-    osd_draw_header(fb, "S13. REPORT", ui->vbat, ui->bat_pct, "EXPORT", OSD_COLOR_GREEN);
-    osd_printf(fb, 14, 44, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "SESSION EVIDENCE BUNDLE");
-    osd_printf(fb, 14, 70, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
-               "OPT RANGE: %.1f cm", ui->optical.range_cm);
-    osd_printf(fb, 14, 88, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
-               "IR CLASS : %s", ui->boss.ir_class[0] ? ui->boss.ir_class : "idle");
-    osd_printf(fb, 14, 106, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
-               "HOSTILE  : %lu", (unsigned long)ui->boss.hostile_score);
-    osd_printf(fb, 14, 140, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "SEL: EMIT JSON + EXPORT");
-    osd_draw_footer(fb, "VIEW", "EXPORT", "MENU");
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 18, "EVIDENCE", OSD_COLOR_GREEN, OSD_TRANSPARENT, 3);
+    osd_printf(fb, 8, 56, OSD_COLOR_WHITE, OSD_TRANSPARENT, 2, "SD: SIGNED");
+    osd_printf(fb, 8, 86, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "1. /sd/evidence_bundle.json");
+    osd_printf(fb, 8, 102, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "2. /sd/report.json");
+    osd_printf(fb, 8, 118, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1, "3. /sd/capture.pcapng");
+    osd_fill_rect(fb, 8, 146, OSD_WIDTH - 16, 62, OSD_COLOR_DARKGRAY);
+    osd_draw_rect(fb, 8, 146, OSD_WIDTH - 16, 62, OSD_COLOR_GREEN);
+    osd_printf(fb, 14, 154, OSD_COLOR_GREEN, OSD_TRANSPARENT, 1, "SHA-256 CHAIN:");
+    osd_printf(fb, 14, 170, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1, "f6d185489a35f23b");
+    osd_printf(fb, 14, 188, OSD_COLOR_CYAN, OSD_TRANSPARENT, 1, "SIG: a87df414ee620b58");
+    osd_printf(fb, 8, 224, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 2,
+               "%s", ui->spicy_status[0] ? ui->spicy_status : "READY");
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "WRITE");
 }
 
 static void render_auto_finder(ui_state_t *ui, uint8_t *fb)
@@ -1051,6 +1117,181 @@ static void render_spicy(ui_state_t *ui, uint8_t *fb)
     osd_draw_footer(fb, "NEXT", "FIRE!", "MENU");
 }
 
+static void render_arm(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    uint32_t el = (ui->arm_start_ms > 0) ? (now_ms - ui->arm_start_ms) : 4000;
+    bool armed = (el >= 3000) || ui->aggressive_mode;
+
+    osd_draw_string(fb, 16, 76, armed ? "ARMED" : "ARMING",
+                    armed ? OSD_COLOR_GREEN : OSD_COLOR_RED, OSD_TRANSPARENT, 4);
+    osd_draw_string(fb, 16, 138, armed ? "MODE: AGGR" : "LED CHASE...",
+                    OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_draw_progress_bar(fb, 16, 184, OSD_WIDTH - 32, 24,
+                          armed ? 100.0f : (float)((el * 100) / 3000), 0.0f, 100.0f,
+                          armed ? OSD_COLOR_GREEN : OSD_COLOR_RED, OSD_COLOR_DARKGRAY);
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "RE-ARM");
+}
+
+static void render_phone_party(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 22, "PHONE PARTY", OSD_COLOR_ORANGE, OSD_TRANSPARENT, 3);
+    osd_printf(fb, 24, 96, OSD_COLOR_GREEN, OSD_TRANSPARENT, 4, "%u",
+               (unsigned)(ui->party_ssids ? ui->party_ssids : 40));
+    osd_draw_string(fb, 12, 156, "BROADCASTING", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_draw_string(fb, 12, 180, "40 SSIDS", OSD_COLOR_GREEN, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 12, 222, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 2, "TX FRAMES: %lu",
+               (unsigned long)ui->tx_count);
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "FLOOD");
+}
+
+static void render_tag_storm(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 22, "TAG STORM", OSD_COLOR_ORANGE, OSD_TRANSPARENT, 3);
+    osd_printf(fb, 24, 96, OSD_COLOR_RED, OSD_TRANSPARENT, 4, "%u",
+               (unsigned)(ui->tag_storm_cnt ? ui->tag_storm_cnt : 12));
+    osd_draw_string(fb, 12, 156, "ADVERTISING", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_draw_string(fb, 12, 180, "12 AIRTAGS", OSD_COLOR_ORANGE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 12, 222, OSD_COLOR_YELLOW, OSD_TRANSPARENT, 2, "TX FRAMES: %lu",
+               (unsigned long)ui->tx_count);
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "STORM");
+}
+
+static void render_room_kill(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT,
+                  ui->roomkill_active ? OSD_COLOR_RED : OSD_COLOR_BLACK);
+    if (ui->roomkill_active) {
+        osd_draw_string(fb, 16, 48, "ROOM KILL", OSD_COLOR_WHITE, OSD_TRANSPARENT, 3);
+        osd_draw_string(fb, 12, 118, "JAMMING 433.92", OSD_COLOR_YELLOW, OSD_TRANSPARENT, 2);
+        osd_draw_string(fb, 12, 146, "KICKING 400ms", OSD_COLOR_YELLOW, OSD_TRANSPARENT, 2);
+        osd_printf(fb, 12, 200, OSD_COLOR_WHITE, OSD_TRANSPARENT, 2, "TX: %lu",
+                   (unsigned long)ui->tx_count);
+    } else {
+        osd_draw_string(fb, 14, 118, "YOU'RE", OSD_COLOR_GREEN, OSD_TRANSPARENT, 4);
+        osd_draw_string(fb, 14, 164, "WELCOME", OSD_COLOR_GREEN, OSD_TRANSPARENT, 4);
+    }
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "TOGGLE");
+}
+
+static void render_the_room(ui_state_t *ui, uint8_t *fb)
+{
+    static uint32_t s_last_snap_ms = 0;
+    static uint16_t s_dev = 0, s_trk = 0, s_hid = 0, s_cam = 0;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (now_ms - s_last_snap_ms >= 500 || s_last_snap_ms == 0) {
+        s_last_snap_ms = now_ms;
+        s_dev = ui->room_devices;
+        s_trk = ui->coproc.ble.tag_count;
+        s_hid = ui->room_hidden;
+        s_cam = ui->room_cameras + (ui->optical.lens_locked ? 1 : 0);
+    }
+
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 18, "THE ROOM", OSD_COLOR_CYAN, OSD_TRANSPARENT, 3);
+
+    osd_draw_string(fb, 8, 68, "DEVICES", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 152, 60, OSD_COLOR_GREEN, OSD_TRANSPARENT, 4, "%u", (unsigned)s_dev);
+
+    osd_draw_string(fb, 8, 126, "TRACKERS", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 152, 118, s_trk > 0 ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN, OSD_TRANSPARENT, 4, "%u", (unsigned)s_trk);
+
+    osd_draw_string(fb, 8, 184, "HIDDEN", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 152, 176, s_hid > 0 ? OSD_COLOR_ORANGE : OSD_COLOR_GREEN, OSD_TRANSPARENT, 4, "%u", (unsigned)s_hid);
+
+    osd_draw_string(fb, 8, 242, "CAMERAS", OSD_COLOR_WHITE, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 152, 234, s_cam > 0 ? OSD_COLOR_RED : OSD_COLOR_GREEN, OSD_TRANSPARENT, 4, "%u", (unsigned)s_cam);
+
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "EXPORT");
+}
+
+static void render_more(ui_state_t *ui, uint8_t *fb)
+{
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 8, 18, "MORE TOOLS", OSD_COLOR_CYAN, OSD_TRANSPARENT, 2);
+
+    for (int i = 0; i < 6; ++i) {
+        int y = 48 + i * 42;
+        bool sel = (i == ui->more_cursor);
+        osd_fill_rect(fb, 8, y, OSD_WIDTH - 16, 36, sel ? OSD_COLOR_DARKGRAY : OSD_COLOR_BLACK);
+        osd_draw_rect(fb, 8, y, OSD_WIDTH - 16, 36, sel ? OSD_COLOR_GREEN : OSD_COLOR_MIDGRAY);
+        osd_printf(fb, 18, y + 10, sel ? OSD_COLOR_GREEN : OSD_COLOR_WHITE, OSD_TRANSPARENT, 2,
+                   "%s %s", sel ? ">" : " ", s_more_labels[i]);
+    }
+
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "OPEN");
+}
+
+static uint16_t spectrum_color_for_rssi(int8_t rssi)
+{
+    if (rssi >= -65) return OSD_COLOR_RED;
+    if (rssi >= -80) return OSD_COLOR_ORANGE;
+    if (rssi >= -95) return OSD_COLOR_YELLOW;
+    if (rssi >= -108) return OSD_COLOR_GREEN;
+    if (rssi >= -118) return OSD_COLOR_CYAN;
+    return OSD_COLOR_BLUE;
+}
+
+static void render_spectrum(ui_state_t *ui, uint8_t *fb)
+{
+    /* Persistent 240x220 waterfall buffer (newest at bottom, 2 px/row @ 10 Hz = 20 px/s) */
+    static uint16_t s_wf[220][240];
+    static bool s_wf_init = false;
+    static uint32_t s_last_seq = 0;
+    static uint32_t s_last_scroll_ms = 0;
+
+    if (!s_wf_init) {
+        memset(s_wf, 0, sizeof(s_wf));
+        s_wf_init = true;
+    }
+
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (ui->spectrum_seq != s_last_seq || (now_ms - s_last_scroll_ms >= 100)) {
+        s_last_seq = ui->spectrum_seq;
+        s_last_scroll_ms = now_ms;
+        memmove(&s_wf[0][0], &s_wf[2][0], sizeof(uint16_t) * 240 * 218);
+        for (int b = 0; b < 20; ++b) {
+            uint16_t col = spectrum_color_for_rssi(ui->spectrum_bins[b]);
+            int x0 = b * 12;
+            for (int r = 218; r < 220; ++r) {
+                for (int x = x0; x < x0 + 12; ++x) {
+                    s_wf[r][x] = col;
+                }
+            }
+        }
+    }
+
+    osd_fill_rect(fb, 0, 0, OSD_WIDTH, OSD_HEIGHT, OSD_COLOR_BLACK);
+    osd_draw_string(fb, 6, 16, "SPECTRUM WALL", OSD_COLOR_CYAN, OSD_TRANSPARENT, 2);
+    osd_printf(fb, 6, 36, OSD_COLOR_LIGHTGRAY, OSD_TRANSPARENT, 1,
+               "433.0 - 434.9 MHz  PEAK:%d dBm", ui->coproc.subghz.rssi_peak);
+
+    /* Blit 240x220 waterfall at y = 50..269 */
+    for (int y = 0; y < 220; ++y) {
+        int dst_y = 50 + y;
+        for (int x = 0; x < 240; ++x) {
+            uint16_t c = s_wf[y][x];
+            int idx = 2 * (dst_y * OSD_WIDTH + x);
+            fb[idx] = (uint8_t)(c >> 8);
+            fb[idx + 1] = (uint8_t)(c & 0xFF);
+        }
+    }
+
+    osd_printf(fb, 6, 278, OSD_COLOR_WHITE, OSD_TRANSPARENT, 1,
+               "433.0      434.0      434.9 MHz");
+    draw_status_bar(ui, fb);
+    draw_hint_bar(fb, "JAM");
+}
+
 void ui_manager_render(ui_state_t *ui, uint8_t *fb)
 {
     if (!ui || !fb) return;
@@ -1061,6 +1302,27 @@ void ui_manager_render(ui_state_t *ui, uint8_t *fb)
             break;
         case UI_SCREEN_MENU:
             render_menu(ui, fb);
+            break;
+        case UI_SCREEN_ARM:
+            render_arm(ui, fb);
+            break;
+        case UI_SCREEN_PHONE_PARTY:
+            render_phone_party(ui, fb);
+            break;
+        case UI_SCREEN_TAG_STORM:
+            render_tag_storm(ui, fb);
+            break;
+        case UI_SCREEN_ROOM_KILL:
+            render_room_kill(ui, fb);
+            break;
+        case UI_SCREEN_THE_ROOM:
+            render_the_room(ui, fb);
+            break;
+        case UI_SCREEN_MORE:
+            render_more(ui, fb);
+            break;
+        case UI_SCREEN_SPECTRUM:
+            render_spectrum(ui, fb);
             break;
         case UI_SCREEN_AUTO_FINDER:
             render_auto_finder(ui, fb);

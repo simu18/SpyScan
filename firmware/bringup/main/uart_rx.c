@@ -33,6 +33,9 @@ bool uart_rx_parse_line(const char *line, ui_state_t *ui, uint32_t now_ms,
             ui_manager_feed_record(ui, line);
             return true;
         case 'A':
+            if (line[1] == '2' && line[2] == ',') {
+                ui->room_cameras++;
+            }
             if (strstr(line, "BEACON_FLOOD")) {
                 ui_hostile_flag("BEACON_FLOOD");
             } else if (strstr(line, "KARMA")) {
@@ -64,6 +67,19 @@ bool uart_rx_parse_line(const char *line, ui_state_t *ui, uint32_t now_ms,
         char mac_str[24] = {0}, role = '?';
         if (sscanf(line, "B,%lu,%d,%23[^,],%lu,%lu,%lu,%lu,%d,%c",
                    &t_ms, &ch, mac_str, &tx_b, &tx_n, &rx_b, &rx_n, &rssi, &role) >= 8) {
+            /* Track distinct devices seen for THE ROOM */
+            static uint32_t s_seen_hash[64];
+            static int s_seen_n = 0;
+            uint32_t h = 2166136261u;
+            for (int i = 0; mac_str[i]; i++) h = (h ^ (uint8_t)mac_str[i]) * 16777619u;
+            bool found = false;
+            for (int i = 0; i < s_seen_n; i++) {
+                if (s_seen_hash[i] == h) { found = true; break; }
+            }
+            if (!found && s_seen_n < 64) {
+                s_seen_hash[s_seen_n++] = h;
+                ui->room_devices = (uint16_t)s_seen_n;
+            }
             static uint32_t s_last_stream_ms = 0;
             bool streaming_now = (tx_b > 2000);
             if (streaming_now) s_last_stream_ms = now_ms;
@@ -133,6 +149,30 @@ bool uart_rx_parse_line(const char *line, ui_state_t *ui, uint32_t now_ms,
             mark_online(ui, now_ms, stats, 'L');
             return true;
         }
+    } else if (line[0] == 'W' && line[1] == ',') {
+        int b[20] = {0};
+        if (sscanf(line, "W,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9],
+                   &b[10], &b[11], &b[12], &b[13], &b[14], &b[15], &b[16], &b[17], &b[18], &b[19]) == 20) {
+            for (int i = 0; i < 20; i++) {
+                if (b[i] < -127) b[i] = -127;
+                if (b[i] > 0) b[i] = 0;
+                ui->spectrum_bins[i] = (int8_t)b[i];
+            }
+            ui->spectrum_seq++;
+            mark_online(ui, now_ms, stats, 'W');
+            return true;
+        }
+    } else if (strncmp(line, "TXOK,", 5) == 0) {
+        ui->tx_count++;
+        ui->tx_led_until_ms = now_ms + 80;
+        mark_online(ui, now_ms, stats, 'X');
+        return true;
+    } else if (strncmp(line, "TXERR,", 6) == 0) {
+        ui->tx_err_count++;
+        ui_show_banner(ui, line, OSD_COLOR_RED);
+        mark_online(ui, now_ms, stats, 'E');
+        return true;
     } else if (line[0] == 'H' && line[1] == ',') {
         mark_online(ui, now_ms, stats, 'H');
         return true;

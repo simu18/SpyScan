@@ -5,6 +5,7 @@
  * RMT channels, so RX stays armed during transmit.
  */
 #include "cc1101.h"
+#include "sx1278.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_rx.h"
 #include "driver/rmt_tx.h"
@@ -122,6 +123,7 @@ esp_err_t subghz_replay(size_t n, uint8_t times) {
   for (uint8_t i = 0; i < times; i++) {
     esp_err_t e =
         rmt_transmit(s_tx, s_copy, s_sym, n * sizeof(rmt_symbol_word_t), &tc);
+    sc_tx_log("rmt_tx", (int)e);
     if (e != ESP_OK)
       return e;
     rmt_tx_wait_all_done(s_tx, 1000);
@@ -144,7 +146,10 @@ esp_err_t subghz_jam(bool on) {
     static rmt_symbol_word_t sq = {
         .level0 = 1, .duration0 = 250, .level1 = 0, .duration1 = 250};
     rmt_transmit_config_t tc = {.loop_count = -1};
-    rmt_transmit(s_tx, s_copy, &sq, sizeof sq, &tc);
+    esp_err_t je = rmt_transmit(s_tx, s_copy, &sq, sizeof sq, &tc);
+    sc_tx_log("subghz_jam", (int)je);
+    esp_err_t sxe = sx1278_jam(true);
+    sc_tx_log("sx1278_jam", (int)sxe);
     s_jamming = true;
     sc_out("G,%lu,%lu,0,jam_on\n", (unsigned long)now_ms(), cc1101_freq_khz());
   } else {
@@ -153,6 +158,7 @@ esp_err_t subghz_jam(bool on) {
     rmt_disable(s_tx);
     rmt_enable(s_tx);
     s_jamming = false;
+    sx1278_jam(false);
     cc1101_async_rx();
     sc_out("G,%lu,%lu,0,jam_off\n", (unsigned long)now_ms(), cc1101_freq_khz());
   }
@@ -217,7 +223,9 @@ size_t subghz_loopback(void) {
   if (rmt_receive(s_rx, s_sym, sizeof(s_sym), &rc) != ESP_OK)
     return 0;
   rmt_transmit_config_t tc = {.loop_count = 0};
-  if (rmt_transmit(s_tx, s_copy, tx_sym, sizeof(tx_sym), &tc) != ESP_OK) {
+  esp_err_t le = rmt_transmit(s_tx, s_copy, tx_sym, sizeof(tx_sym), &tc);
+  sc_tx_log("rmt_loop", (int)le);
+  if (le != ESP_OK) {
     rmt_disable(s_rx);
     rmt_enable(s_rx);
     return 0;

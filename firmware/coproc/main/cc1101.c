@@ -18,7 +18,6 @@
 
 static const char *TAG = "cc1101";
 
-static spi_device_handle_t s_spi = NULL;
 static bool s_connected = false;
 static subghz_mode_t s_mode = SUBGHZ_MODE_MONITOR;
 static uint32_t s_current_freq_hz = 433920000; /* Default 433.92 MHz */
@@ -49,9 +48,14 @@ static inline void wait_miso_low(void) {
 
 static uint8_t spi_transfer_byte(uint8_t data) {
   uint8_t rx_data = 0;
-  spi_transaction_t t = {
-      .length = 8, .tx_buffer = &data, .rx_buffer = &rx_data};
-  spi_device_polling_transmit(s_spi, &t);
+  for (int bit = 7; bit >= 0; bit--) {
+    gpio_set_level(PIN_CC1101_MOSI, (data >> bit) & 1);
+    esp_rom_delay_us(1);
+    gpio_set_level(PIN_CC1101_SCK, 1);
+    rx_data = (uint8_t)((rx_data << 1) | (gpio_get_level(PIN_CC1101_MISO) & 1));
+    esp_rom_delay_us(1);
+    gpio_set_level(PIN_CC1101_SCK, 0);
+  }
   return rx_data;
 }
 
@@ -174,34 +178,23 @@ bool cc1101_init(void) {
   gpio_config(&csn_cfg);
   cs_deselect();
 
-  /* 2. Configure MISO as input with pullup to detect ready state */
+  /* 2. Configure SCK & MOSI as outputs (idle LOW, Mode 0) and MISO as input */
+  gpio_config_t out_cfg = {.pin_bit_mask = (1ULL << PIN_CC1101_SCK) |
+                                           (1ULL << PIN_CC1101_MOSI),
+                           .mode = GPIO_MODE_OUTPUT,
+                           .pull_up_en = GPIO_PULLUP_DISABLE,
+                           .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                           .intr_type = GPIO_INTR_DISABLE};
+  gpio_config(&out_cfg);
+  gpio_set_level(PIN_CC1101_SCK, 0);
+  gpio_set_level(PIN_CC1101_MOSI, 0);
+
   gpio_config_t miso_cfg = {.pin_bit_mask = 1ULL << PIN_CC1101_MISO,
                             .mode = GPIO_MODE_INPUT,
                             .pull_up_en = GPIO_PULLUP_ENABLE,
                             .pull_down_en = GPIO_PULLDOWN_DISABLE,
                             .intr_type = GPIO_INTR_DISABLE};
   gpio_config(&miso_cfg);
-
-  /* 3. Initialize shared SPI bus */
-  esp_err_t ret = spy_spi_bus_init();
-  if (ret != ESP_OK) {
-    ESP_LOGE(TAG, "Failed to initialize SPI bus: %s", esp_err_to_name(ret));
-    return false;
-  }
-
-  /* 4. Add SPI device */
-  spi_device_interface_config_t devcfg = {
-      .clock_speed_hz =
-          4 * 1000 * 1000, /* 4 MHz: safe and noise-immune over jumpers */
-      .mode = 0,           /* CPOL=0, CPHA=0 */
-      .spics_io_num = -1,  /* CS managed manually for CC1101 strobe timing */
-      .queue_size = 1};
-
-  ret = spi_bus_add_device(SPI2_HOST, &devcfg, &s_spi);
-  if (ret != ESP_OK) {
-    ESP_LOGE(TAG, "Failed to add SPI device: %s", esp_err_to_name(ret));
-    return false;
-  }
 
   /* 5. Perform manual strobe reset */
   cc1101_manual_reset();

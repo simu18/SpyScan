@@ -8,26 +8,26 @@
 #include "spi_bus.h"
 #include "spyscan_out.h"
 
-#define REG_OP_MODE         0x01
-#define REG_BITRATE_MSB     0x02
-#define REG_BITRATE_LSB     0x03
-#define REG_FRF_MSB         0x06
-#define REG_FRF_MID         0x07
-#define REG_FRF_LSB         0x08
-#define REG_PA_CONFIG       0x09
-#define REG_RSSI_VALUE_FSK  0x11
-#define REG_PKT_RSSI_LORA   0x1A
+#define REG_OP_MODE 0x01
+#define REG_BITRATE_MSB 0x02
+#define REG_BITRATE_LSB 0x03
+#define REG_FRF_MSB 0x06
+#define REG_FRF_MID 0x07
+#define REG_FRF_LSB 0x08
+#define REG_PA_CONFIG 0x09
+#define REG_RSSI_VALUE_FSK 0x11
+#define REG_PKT_RSSI_LORA 0x1A
 #define REG_RSSI_VALUE_LORA 0x1B
-#define REG_MODEM_CONFIG_1  0x1D
-#define REG_MODEM_CONFIG_2  0x1E
-#define REG_VERSION         0x42
-#define REG_PA_DAC          0x4D
+#define REG_MODEM_CONFIG_1 0x1D
+#define REG_MODEM_CONFIG_2 0x1E
+#define REG_VERSION 0x42
+#define REG_PA_DAC 0x4D
 
-#define MODE_LONG_RANGE     0x80
-#define MODE_SLEEP          0x00
-#define MODE_STDBY          0x01
-#define MODE_TX             0x03
-#define MODE_RX_CONTINUOUS  0x05
+#define MODE_LONG_RANGE 0x80
+#define MODE_SLEEP 0x00
+#define MODE_STDBY 0x01
+#define MODE_TX 0x03
+#define MODE_RX_CONTINUOUS 0x05
 
 static spi_device_handle_t s_spi = NULL;
 static bool s_present = false;
@@ -135,10 +135,14 @@ esp_err_t sx1278_set_mode_lora(uint8_t sf, uint8_t bw_reg, uint8_t cr) {
   if (!s_present) {
     return ESP_ERR_NOT_FOUND;
   }
-  if (sf < 6) sf = 6;
-  if (sf > 12) sf = 12;
-  if (cr < 1) cr = 1;
-  if (cr > 4) cr = 4;
+  if (sf < 6)
+    sf = 6;
+  if (sf > 12)
+    sf = 12;
+  if (cr < 1)
+    cr = 1;
+  if (cr > 4)
+    cr = 4;
   if (!spy_spi_lock(50)) {
     return ESP_ERR_TIMEOUT;
   }
@@ -157,7 +161,8 @@ esp_err_t sx1278_set_mode_fsk(uint32_t bitrate_bps) {
   if (!s_present) {
     return ESP_ERR_NOT_FOUND;
   }
-  if (bitrate_bps < 1200) bitrate_bps = 1200;
+  if (bitrate_bps < 1200)
+    bitrate_bps = 1200;
   uint16_t br = (uint16_t)(32000000UL / bitrate_bps);
   if (!spy_spi_lock(50)) {
     return ESP_ERR_TIMEOUT;
@@ -199,17 +204,24 @@ int sx1278_read_rssi(void) {
   } else {
     rssi = -(int)(sx_read_reg_locked(REG_RSSI_VALUE_FSK) / 2);
   }
+  if (rssi < -127)
+    rssi = -127;
+  if (rssi > 0)
+    rssi = 0;
   spy_spi_unlock();
   return rssi;
 }
 
-int sx1278_sweep(uint32_t start_hz, uint32_t step_hz, int steps,
-                 int *peak_rssi_out, uint32_t *peak_freq_out) {
+int sx1278_sweep_bins(uint32_t start_hz, uint32_t step_hz, int steps,
+                      int8_t *bins_out, int *peak_rssi_out,
+                      uint32_t *peak_freq_out) {
   int peak_rssi = -127;
   uint32_t peak_freq = start_hz;
   if (!s_present || steps <= 0) {
-    if (peak_rssi_out) *peak_rssi_out = peak_rssi;
-    if (peak_freq_out) *peak_freq_out = peak_freq;
+    if (peak_rssi_out)
+      *peak_rssi_out = peak_rssi;
+    if (peak_freq_out)
+      *peak_freq_out = peak_freq;
     return 0;
   }
   for (int i = 0; i < steps; i++) {
@@ -217,17 +229,47 @@ int sx1278_sweep(uint32_t start_hz, uint32_t step_hz, int steps,
     sx1278_set_freq(f);
     vTaskDelay(pdMS_TO_TICKS(5));
     int r = sx1278_read_rssi();
+    if (r < -127)
+      r = -127;
+    if (r > 0)
+      r = 0;
+    if (bins_out)
+      bins_out[i] = (int8_t)r;
     if (r > peak_rssi) {
       peak_rssi = r;
       peak_freq = f;
     }
   }
-  if (peak_rssi_out) *peak_rssi_out = peak_rssi;
-  if (peak_freq_out) *peak_freq_out = peak_freq;
+  if (peak_rssi_out)
+    *peak_rssi_out = peak_rssi;
+  if (peak_freq_out)
+    *peak_freq_out = peak_freq;
   sc_out("G,%lu,%lu,%d,sx1278_sweep\n",
          (unsigned long)(esp_timer_get_time() / 1000),
          (unsigned long)(peak_freq / 1000), peak_rssi);
   return steps;
+}
+
+int sx1278_sweep(uint32_t start_hz, uint32_t step_hz, int steps,
+                 int *peak_rssi_out, uint32_t *peak_freq_out) {
+  return sx1278_sweep_bins(start_hz, step_hz, steps, NULL, peak_rssi_out,
+                           peak_freq_out);
+}
+
+esp_err_t sx1278_jam(bool on) {
+  if (!s_present)
+    return ESP_ERR_NOT_FOUND;
+  if (on) {
+    sx1278_set_freq(433920000);
+    sx1278_set_tx_power_20dbm(true);
+    if (!spy_spi_lock(50))
+      return ESP_ERR_TIMEOUT;
+    sx_write_reg_locked(REG_OP_MODE, 0x03); /* FSK TX continuous */
+    spy_spi_unlock();
+  } else {
+    sx1278_set_mode_fsk(4800);
+  }
+  return ESP_OK;
 }
 
 esp_err_t sx1278_relay_cc1101(uint32_t rx_freq_hz, uint32_t tx_freq_hz) {

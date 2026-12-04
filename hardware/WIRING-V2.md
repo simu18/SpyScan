@@ -44,14 +44,17 @@
 | GPIO | Direction / Bus | Function | Status | Notes |
 |---|---|---|---|---|
 | **1** | Digital In | `PIN_CC1101_GDO2` | Occupied | CC1101 RX data out (`ook_decode` / RMT) |
-| **2** | `SPI2` `CS` (Output) | `PIN_SD_CS` | **NEW (V2)** | microSD Card Chip Select (3.3 V, non-strapping, `<= 20 MHz`) |
+| **2** | `SPI3` `CS` (Output) | `PIN_SD_CS` | **NEW (V2)** | microSD Card Chip Select (dedicated `SPI3_HOST`, `4 MHz`) |
 | **3** | Digital Out | `PIN_SX1278_RST` | **NEW (V2)** | SX1278 `RESET` (active-low 5 ms pulse at init) |
 | **8** | Digital In | `PIN_SX1278_DIO0` | **NEW (V2)** | SX1278 `DIO0` (`RxDone` / `TxDone` interrupt) |
 | **9** | Digital Out | `PIN_CC1101_GDO0` | Occupied | CC1101 TX data in (RMT async TX / jam) |
 | **10** | `SPI2` `CS` (Output) | `PIN_CC1101_CSN` | Occupied | CC1101 Chip Select |
-| **11** | `SPI2` `MOSI` | `SPY_SPI_MOSI` | Shared | Shared by CC1101, SX1278, microSD |
-| **12** | `SPI2` `SCK` | `SPY_SPI_SCK` | Shared | Shared by CC1101, SX1278, microSD |
-| **13** | `SPI2` `MISO` | `SPY_SPI_MISO` | Shared | Shared by CC1101, SX1278, microSD |
+| **11** | `SPI2` `MOSI` | `SPY_SPI_MOSI` | Shared | Shared by CC1101 and SX1278 |
+| **12** | `SPI2` `SCK` | `SPY_SPI_SCK` | Shared | Shared by CC1101 and SX1278 |
+| **13** | `SPI2` `MISO` | `SPY_SPI_MISO` | Shared | Shared by CC1101 and SX1278 |
+| **39** | `SPI3` `MISO` | `PIN_SD_MISO` | **NEW (V2)** | microSD MISO / DO (dedicated `SPI3_HOST`) |
+| **41** | `SPI3` `MOSI` | `PIN_SD_MOSI` | **NEW (V2)** | microSD MOSI / DI (dedicated `SPI3_HOST`) |
+| **42** | `SPI3` `SCK` | `PIN_SD_SCK` | **NEW (V2)** | microSD SCK / CLK (dedicated `SPI3_HOST`) |
 | **43** | `UART1` `TX` | `PIN_COPROC_TX` | Occupied | Cross-wired to Board 1 `GPIO 44` (`RX`) |
 | **44** | `UART1` `RX` | `PIN_COPROC_RX` | Occupied | Cross-wired from Board 1 `GPIO 43` (`TX`) |
 | **46** | `SPI2` `CS` (Output) | `PIN_SX1278_NSS` | **NEW (V2)** | SX1278 `NSS` Chip Select (strapping pin — see note below) |
@@ -63,10 +66,10 @@
 
 ## 3. Shared `SPI2_HOST` Arbitration Rules (Mandatory)
 
-- **Bus:** `SPI2_HOST` (`MOSI=11`, `SCK=12`, `MISO=13`) on Board 2 (`coproc`).
-- **Dedicated CS Pins:** `CC1101 = GPIO 10`, `SX1278 = GPIO 46`, `microSD = GPIO 2`. `spy_spi_bus_init()` configures all three CS pins as outputs driven `HIGH` (`1`) before any SPI transaction begins.
-- **Single Mutex:** Every `cc1101`, `sx1278`, and `sd_store` SPI transaction acquires `spy_spi_lock()` / `spy_spi_unlock()`.
-- **SD Mount Guard:** `sd_store_mount()` checks `if (subghz_jamming() || s_burst_active) return ESP_ERR_INVALID_STATE;`. Never mount or write microSD during Sub-GHz jamming or RF bursts; mount strictly for capture/export (`EVIDENCE /60`) at `16 MHz` (`<= 20 MHz` limit).
+- **Bus:** `SPI2_HOST` (`MOSI=11`, `SCK=12`, `MISO=13`) on Board 2 (`coproc`) used by `SX1278` (`NSS=46`). `CC1101` was removed; `SX1278` is the sole Sub-GHz radio (`SUB-GHz: PASS`).
+- **Dedicated SD Bus:** `SPI3_HOST` (`CS=2`, `MOSI=41`, `SCK=42`, `MISO=39`) isolates the 5 V microSD adapter (`74LVC125A` `MISO`) from `SX1278`.
+- **Single Mutex:** Every `sx1278` SPI2 transaction acquires `spy_spi_lock()` / `spy_spi_unlock()`.
+- **SD Mount Guard:** `sd_store_mount()` checks `if (subghz_jamming() || s_burst_active) return ESP_ERR_INVALID_STATE;`. Never mount or write microSD during Sub-GHz jamming or RF bursts; mount strictly for capture/export (`EVIDENCE /60`) at `4 MHz` (`<= 20 MHz` limit).
 
 ---
 
@@ -90,12 +93,12 @@
 
 | microSD Pin | Connect To (Board 2 `coproc`) | Notes |
 |---|---|---|
-| `VCC` | `3V3` | Use 3.3 V directly (or bypass 5 V LDO if breakout has one) |
+| `VCC` | `5V` | 5 V regulated adapter (AMS1117-3.3 + LVC125A on PCB); use `3V3` only for bare 3.3 V slots |
 | `GND` | `GND` | Common ground |
-| `CS` | `GPIO 2` | Dedicated CS (10 kΩ pull-up to 3.3 V recommended) |
-| `MOSI` / `DI` | `GPIO 11` | Shared SPI2 MOSI |
-| `SCK` / `CLK` | `GPIO 12` | Shared SPI2 SCK (`<= 20 MHz`, firmware runs `16 MHz`) |
-| `MISO` / `DO` | `GPIO 13` | Shared SPI2 MISO |
+| `CS` | `GPIO 2` | Dedicated CS |
+| `MOSI` / `DI` | `GPIO 41` | Dedicated SPI3 MOSI |
+| `SCK` / `CLK` | `GPIO 42` | Dedicated SPI3 SCK (`<= 20 MHz`, firmware runs `4 MHz`) |
+| `MISO` / `DO` | `GPIO 39` | Dedicated SPI3 MISO |
 
 ---
 

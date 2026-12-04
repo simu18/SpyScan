@@ -38,8 +38,16 @@ int sx1278_read_rssi(void);
 int sx1278_sweep(uint32_t start_hz, uint32_t step_hz, int steps,
                  int *peak_rssi_out, uint32_t *peak_freq_out);
 
+/** Frequency sweep filling per-bin RSSI array (up to max_bins). */
+int sx1278_sweep_bins(uint32_t start_hz, uint32_t step_hz, int steps,
+                      int8_t *bins_out, int *peak_rssi_out,
+                      uint32_t *peak_freq_out);
+
 /** Dual-band relay check between CC1101 (433 MHz) and SX1278 (868/915 MHz). */
 esp_err_t sx1278_relay_cc1101(uint32_t rx_freq_hz, uint32_t tx_freq_hz);
+
+/** Continuous +20 dBm FSK/CW carrier jam on 433.92 MHz (true=ON, false=RX). */
+esp_err_t sx1278_jam(bool on);
 
 #ifdef __cplusplus
 }

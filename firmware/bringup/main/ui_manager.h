@@ -16,10 +16,17 @@ extern "C" {
 #endif
 
 typedef enum {
-    UI_SCREEN_SPLASH = 0,       /* S0: Boot Splash */
-    UI_SCREEN_MENU,             /* S1: Main Menu */
+    UI_SCREEN_SPLASH = 0,       /* S0: Boot Splash / ARM */
+    UI_SCREEN_MENU,             /* S1: 6-Tile Demo Launcher */
+    UI_SCREEN_ARM,              /* Tile 0: ARM */
+    UI_SCREEN_PHONE_PARTY,      /* Tile 1: PHONE PARTY */
+    UI_SCREEN_TAG_STORM,        /* Tile 2: TAG STORM */
+    UI_SCREEN_ROOM_KILL,        /* Tile 3: ROOM KILL */
+    UI_SCREEN_THE_ROOM,         /* Tile 4: THE ROOM */
+    UI_SCREEN_MORE,             /* MORE Drawer (LENS/SUB-GHz/SPECTRUM/X-RAY/HOLD-OFF/DIAG) */
+    UI_SCREEN_SPECTRUM,         /* SPECTRUM WALL (SX1278 240x220 waterfall) */
     UI_SCREEN_AUTO_FINDER,      /* Unified All-In-One Camera Finder + Report */
-    UI_SCREEN_OPTICAL,          /* S2: Cat's Eye Retroreflection */
+    UI_SCREEN_OPTICAL,          /* LENS: Cat's Eye Retroreflection + Surge */
     UI_SCREEN_RANGE,            /* S3: Retro-Spot Optical Ranging */
     UI_SCREEN_IR_HUNTER,        /* S4: Passive NIR Night-Vision */
     UI_SCREEN_WIFI_RADAR,       /* S5: Wi-Fi Proximity Radar */
@@ -124,6 +131,22 @@ typedef struct {
     int         xray_dev;
     uint8_t     xray_ch[14];
     char        spicy_status[36];
+
+    /* Demo UI v2: Launcher, THE ROOM, SPECTRUM WALL */
+    int         more_cursor;
+    uint32_t    arm_start_ms;
+    uint16_t    party_ssids;
+    uint16_t    tag_storm_cnt;
+    uint16_t    room_devices;
+    uint16_t    room_hidden;
+    uint16_t    room_cameras;
+    int8_t      spectrum_bins[20];
+    uint32_t    spectrum_seq;
+
+    /* Phase 1 TX instrumentation */
+    uint32_t    tx_count;
+    uint32_t    tx_err_count;
+    uint32_t    tx_led_until_ms;
 } ui_state_t;
 
 /* Public API */

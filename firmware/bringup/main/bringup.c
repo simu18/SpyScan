@@ -820,11 +820,56 @@ void app_main(void)
                 if (prev_scr == UI_SCREEN_VITALS) {
                     const char *cmd = "vitals off\ncsi off\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
-                } else if (prev_scr == UI_SCREEN_BLE_SNIFFER || prev_scr == UI_SCREEN_AUTO_FINDER) {
+                } else if (prev_scr == UI_SCREEN_BLE_SNIFFER || prev_scr == UI_SCREEN_AUTO_FINDER ||
+                           prev_scr == UI_SCREEN_THE_ROOM) {
                     const char *cmd = "ble scan off\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (prev_scr == UI_SCREEN_SPECTRUM) {
+                    const char *cmd = "spectrum off\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (prev_scr == UI_SCREEN_TAG_STORM) {
+                    const char *cmd = "ble spam off\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (prev_scr == UI_SCREEN_ROOM_KILL && s_ui.roomkill_active) {
+                    s_ui.roomkill_active = false;
+                    coproc_uart_tx("roomkill off\n");
+                    ui_show_banner(&s_ui, "ROOM KILL STOPPED", OSD_COLOR_GREEN);
+                } else if (prev_scr == UI_SCREEN_PHONE_PARTY) {
+                    ui_show_banner(&s_ui, "PHONE PARTY STOPPED", OSD_COLOR_MIDGRAY);
+                } else if (prev_scr == UI_SCREEN_TAG_STORM) {
+                    ui_show_banner(&s_ui, "TAG STORM STOPPED", OSD_COLOR_MIDGRAY);
                 }
-                if (s_ui.screen == UI_SCREEN_AUTO_FINDER) {
+                if (s_ui.screen == UI_SCREEN_ARM) {
+                    s_ui.arm_start_ms = now_ms();
+                    s_ui.aggressive_mode = false;
+                    ui_show_banner(&s_ui, "ARM ACTIVE", OSD_COLOR_RED);
+                } else if (s_ui.screen == UI_SCREEN_PHONE_PARTY) {
+                    coproc_uart_tx("party 2\n");
+                    s_ui.party_ssids = 40;
+                    snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "BROADCASTING 40 SSIDS");
+                    ui_show_banner(&s_ui, "PHONE PARTY ACTIVE", OSD_COLOR_ORANGE);
+                } else if (s_ui.screen == UI_SCREEN_TAG_STORM) {
+                    coproc_uart_tx("tagstorm 0\n");
+                    s_ui.tag_storm_cnt = 12;
+                    snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "12 AIRTAGS LIVE");
+                    ui_show_banner(&s_ui, "TAG STORM ACTIVE", OSD_COLOR_ORANGE);
+                } else if (s_ui.screen == UI_SCREEN_ROOM_KILL) {
+                    s_ui.roomkill_active = true;
+                    playbook_run(PLAYBOOK_KILL, coproc_uart_tx, &s_ui, now_ms());
+                    coproc_uart_tx("roomkill on\n");
+                    snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "YOU'RE WELCOME");
+                    ui_show_banner(&s_ui, "ROOM KILL ACTIVE", OSD_COLOR_RED);
+                } else if (s_ui.screen == UI_SCREEN_THE_ROOM) {
+                    const char *cmd = "hop 300\nhunt on\nble scan on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (s_ui.screen == UI_SCREEN_REPORT) {
+                    playbook_run(PLAYBOOK_EVIDENCE, coproc_uart_tx, &s_ui, now_ms());
+                    report_export_bundle(&s_ui, now_ms());
+                    snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "EVIDENCE SIGNED");
+                } else if (s_ui.screen == UI_SCREEN_SPECTRUM) {
+                    const char *cmd = "spectrum on\n";
+                    uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
+                } else if (s_ui.screen == UI_SCREEN_AUTO_FINDER) {
                     const char *cmd = "hop 300\nhunt on\nble scan on\n";
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
                 } else if (s_ui.screen == UI_SCREEN_WIFI_RADAR || s_ui.screen == UI_SCREEN_HARVEST ||
@@ -839,9 +884,38 @@ void app_main(void)
                     uart_write_bytes(COPROC_UART, cmd, strlen(cmd));
                 }
             }
-            if ((s_ui.screen == UI_SCREEN_REPORT || s_ui.screen == UI_SCREEN_AUTO_FINDER) && (ui_btn & UI_BTN_SEL)) {
+            if ((s_ui.screen == UI_SCREEN_REPORT || s_ui.screen == UI_SCREEN_AUTO_FINDER ||
+                 s_ui.screen == UI_SCREEN_THE_ROOM) && (ui_btn & UI_BTN_SEL)) {
+                if (s_ui.screen == UI_SCREEN_REPORT) {
+                    playbook_run(PLAYBOOK_EVIDENCE, coproc_uart_tx, &s_ui, now_ms());
+                    snprintf(s_ui.spicy_status, sizeof(s_ui.spicy_status), "EVIDENCE SIGNED");
+                }
                 report_export_bundle(&s_ui, now_ms());
                 ui_show_banner(&s_ui, "REPORT EXPORTED", OSD_COLOR_GREEN);
+            } else if (s_ui.screen == UI_SCREEN_ARM && (ui_btn & UI_BTN_SEL)) {
+                s_ui.arm_start_ms = now_ms();
+                s_ui.aggressive_mode = false;
+            } else if (s_ui.screen == UI_SCREEN_PHONE_PARTY && (ui_btn & UI_BTN_SEL)) {
+                coproc_uart_tx("party 2\n");
+                s_ui.party_ssids = 40;
+                ui_show_banner(&s_ui, "40 SSIDS FLOOD", OSD_COLOR_ORANGE);
+            } else if (s_ui.screen == UI_SCREEN_TAG_STORM && (ui_btn & UI_BTN_SEL)) {
+                coproc_uart_tx("tagstorm 0\n");
+                s_ui.tag_storm_cnt = 12;
+                ui_show_banner(&s_ui, "TAG STORM FIRED", OSD_COLOR_RED);
+            } else if (s_ui.screen == UI_SCREEN_ROOM_KILL && (ui_btn & UI_BTN_SEL)) {
+                s_ui.roomkill_active = !s_ui.roomkill_active;
+                if (s_ui.roomkill_active) {
+                    playbook_run(PLAYBOOK_KILL, coproc_uart_tx, &s_ui, now_ms());
+                    coproc_uart_tx("roomkill on\n");
+                    ui_show_banner(&s_ui, "ROOM KILL ACTIVE", OSD_COLOR_RED);
+                } else {
+                    coproc_uart_tx("roomkill off\n");
+                    ui_show_banner(&s_ui, "ROOM KILL STOPPED", OSD_COLOR_GREEN);
+                }
+            } else if (s_ui.screen == UI_SCREEN_SPECTRUM && (ui_btn & UI_BTN_SEL)) {
+                coproc_uart_tx("sx1278 sweep\n");
+                ui_show_banner(&s_ui, "SUB-GHz SWEEP", OSD_COLOR_RED);
             } else if (s_ui.screen == UI_SCREEN_AUTO_FINDER && (ui_btn & UI_BTN_UP)) {
                 s_ui.ir_hw_triggered = false;
                 s_ui.optical.lens_locked = false;
@@ -896,10 +970,22 @@ void app_main(void)
                 s_ui.screen = UI_SCREEN_MENU;
             }
         }
+        if (s_ui.screen == UI_SCREEN_ARM) {
+            uint32_t el = (s_ui.arm_start_ms > 0) ? (now_ms() - s_ui.arm_start_ms) : 3000;
+            if (el < 3000) {
+                gpio_set_level(PIN_LED_AXIS, ((el / 150) & 1) ? 1 : 0);
+                gpio_set_level(PIN_LED_OFF, ((el / 150) & 1) ? 0 : 1);
+            } else {
+                s_ui.aggressive_mode = true;
+                gpio_set_level(PIN_LED_AXIS, 0);
+                gpio_set_level(PIN_LED_OFF, 0);
+            }
+        }
         if (s_ui.screen != UI_SCREEN_OPTICAL && s_ui.screen != UI_SCREEN_IR_HUNTER &&
             s_ui.screen != UI_SCREEN_AUTO_FINDER) {
-            if (s_ui.screen != UI_SCREEN_SPLASH && !s_ui.disco_active && !s_ui.led_text_active) {
-                gpio_set_level(PIN_LED_AXIS, 0);
+            if (s_ui.screen != UI_SCREEN_SPLASH && s_ui.screen != UI_SCREEN_ARM &&
+                !s_ui.disco_active && !s_ui.led_text_active) {
+                gpio_set_level(PIN_LED_AXIS, (now_ms() < s_ui.tx_led_until_ms) ? 1 : 0);
                 gpio_set_level(PIN_LED_OFF, 0);
             } else if (s_ui.disco_active || s_ui.led_text_active) {
                 gpio_set_level(PIN_LED_AXIS, ((now_ms() / 80) & 1) ? 1 : 0);

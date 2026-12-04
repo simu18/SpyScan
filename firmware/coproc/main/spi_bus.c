@@ -18,8 +18,8 @@ esp_err_t spy_spi_bus_init(void) {
     }
   }
 
-  /* Deselect all CS lines on the shared bus before initializing transactions */
-  const int cs_pins[] = {PIN_CC1101_CS, PIN_SX1278_NSS, PIN_SD_CS};
+  /* Deselect all CS lines on the shared SPI2 bus before initializing transactions */
+  const int cs_pins[] = {PIN_SX1278_NSS};
   for (size_t i = 0; i < sizeof(cs_pins) / sizeof(cs_pins[0]); i++) {
     gpio_config_t cfg = {
         .pin_bit_mask = 1ULL << cs_pins[i],
