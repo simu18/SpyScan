@@ -1,5 +1,0 @@
-{
-  "test_id": "M41",
-  "status": "PASS",
-  "detail": "SE,M41,PASS,X,44060,ble,0,run;PG,44168,ble_scan,apple=1,findmy=1"
-}

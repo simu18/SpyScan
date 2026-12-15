@@ -10,7 +10,7 @@
    ```
    *(To return the Camera Board to normal handheld UI mode, flash `firmware/bringup`.)*
 3. **Optional Sub-GHz loopback (M31):**
-   Jumper `GPIO 9` (`PIN_CC1101_GDO0` TX) to `GPIO 1` (`PIN_CC1101_GDO2` RX) on the DevKit, or connect a CC1101 module per [WIRING_PLAN.md](WIRING_PLAN.md).
+   Ensure the `SX1278` `433 MHz` module and antenna are connected on the DevKit per [WIRING-V2.md](WIRING-V2.md).
 4. **Run L1 + L2 suite:**
    ```bash
    bash tools/e2/run_all.sh <COPROC_PORT> <PEER_PORT>
